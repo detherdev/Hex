@@ -27,6 +27,9 @@ struct TranscriptionFeature {
     var meter: Meter = .init(averagePower: 0, peakPower: 0)
     var sourceAppBundleID: String?
     var sourceAppName: String?
+    /// The most recent finished transcript, shown on screen after release.
+    /// Cleared when a new recording starts or when cancelled/discarded.
+    var transcript: String = ""
     @Shared(.hexSettings) var hexSettings: HexSettings
     @Shared(.isRemappingScratchpadFocused) var isRemappingScratchpadFocused: Bool = false
     @Shared(.modelBootstrapState) var modelBootstrapState: ModelBootstrapState
@@ -289,6 +292,7 @@ private extension TranscriptionFeature {
       )
     }
     state.isRecording = true
+    state.transcript = "" // clear any previously shown transcript
     let startTime = now
     state.recordingStartTime = startTime
     
@@ -456,6 +460,9 @@ private extension TranscriptionFeature {
       modifiedResult = remappedResult
     }
 
+    // Surface the finished transcript on screen (monitor only; paste still happens below).
+    state.transcript = modifiedResult
+
     guard !modifiedResult.isEmpty else {
       return .run { _ in
         FileManager.default.removeItemIfExists(at: audioURL)
@@ -549,6 +556,7 @@ private extension TranscriptionFeature {
     state.isTranscribing = false
     state.isRecording = false
     state.isPrewarming = false
+    state.transcript = ""
 
     return .merge(
       .cancel(id: CancelID.transcription),
@@ -573,6 +581,7 @@ private extension TranscriptionFeature {
   func handleDiscard(_ state: inout State) -> Effect<Action> {
     state.isRecording = false
     state.isPrewarming = false
+    state.transcript = ""
 
     // Silently discard - no sound effect
     return .merge(
@@ -608,10 +617,32 @@ struct TranscriptionView: View {
   }
 
   var body: some View {
-    TranscriptionIndicatorView(
-      status: status,
-      meter: store.meter
-    )
+    VStack(spacing: 8) {
+      TranscriptionIndicatorView(
+        status: status,
+        meter: store.meter
+      )
+
+      // Show the finished transcript on screen (monitor only; text is still
+      // pasted into the focused app as before).
+      if !store.transcript.isEmpty {
+        Text(store.transcript)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(.white)
+          .multilineTextAlignment(.center)
+          .lineLimit(6)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 9)
+          .background(
+            Capsule(style: .continuous)
+              .fill(Color.black.opacity(0.85))
+              .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
+          )
+          .frame(maxWidth: 520)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
+    }
+    .animation(.easeInOut(duration: 0.2), value: store.transcript)
     .task {
       await store.send(.task).finish()
     }
