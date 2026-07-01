@@ -3,16 +3,77 @@
 //  Hex
 //
 //  Created by Kit Langton on 1/25/25.
-//  Restyled for xwhisper: dark top-center pill with a minimal soundwave.
+//  Restyled for xwhisper: a native-feeling widget that extends from the display notch,
+//  showing a live soundwave and (Tier C) streaming transcript while speaking.
 //
 
 import AppKit
 import Inject
 import SwiftUI
 
-/// A minimal, dark "pill" that drops from the top-center of the screen while
-/// recording / transcribing. During recording it shows a live soundwave driven
-/// by the audio meter; while transcribing it shows an indeterminate shimmer.
+// MARK: - Notch geometry
+
+/// Measures the built-in display's notch so the widget can match its width/height.
+enum ScreenNotch {
+  /// (width, height) of the notch on the main screen, or nil if there is no notch.
+  static var current: (width: CGFloat, height: CGFloat)? {
+    guard let screen = NSScreen.main else { return nil }
+    let top = screen.safeAreaInsets.top
+    guard top > 0 else { return nil } // notchless display
+    if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+      let width = screen.frame.width - left.width - right.width
+      if width > 0 { return (width, top) }
+    }
+    return nil
+  }
+}
+
+/// A rounded "capsule hanging from the notch" shape: the top edge spans the given rect with small
+/// concave flares at the top corners (so it blends into the notch / menu bar), straight sides, and
+/// convex rounded bottom corners.
+struct NotchShape: Shape {
+  var topCornerRadius: CGFloat = 10
+  var bottomCornerRadius: CGFloat = 20
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    let top = topCornerRadius
+    let bottom = min(bottomCornerRadius, rect.height / 2)
+
+    // Top-left concave flare
+    path.move(to: CGPoint(x: rect.minX - top, y: rect.minY))
+    path.addQuadCurve(
+      to: CGPoint(x: rect.minX, y: rect.minY + top),
+      control: CGPoint(x: rect.minX, y: rect.minY)
+    )
+    // Left side down
+    path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - bottom))
+    // Bottom-left convex corner
+    path.addQuadCurve(
+      to: CGPoint(x: rect.minX + bottom, y: rect.maxY),
+      control: CGPoint(x: rect.minX, y: rect.maxY)
+    )
+    // Bottom edge
+    path.addLine(to: CGPoint(x: rect.maxX - bottom, y: rect.maxY))
+    // Bottom-right convex corner
+    path.addQuadCurve(
+      to: CGPoint(x: rect.maxX, y: rect.maxY - bottom),
+      control: CGPoint(x: rect.maxX, y: rect.maxY)
+    )
+    // Right side up
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + top))
+    // Top-right concave flare
+    path.addQuadCurve(
+      to: CGPoint(x: rect.maxX + top, y: rect.minY),
+      control: CGPoint(x: rect.maxX, y: rect.minY)
+    )
+    path.closeSubpath()
+    return path
+  }
+}
+
+// MARK: - Indicator
+
 struct TranscriptionIndicatorView: View {
   @ObserveInjection var inject
 
@@ -26,87 +87,112 @@ struct TranscriptionIndicatorView: View {
 
   var status: Status
   var meter: Meter
+  /// Tier C live streaming text (shown while recording).
+  var confirmedText: String = ""
+  var hypothesisText: String = ""
+  /// The finished transcript (shown briefly after release).
+  var finalText: String = ""
 
-  // MARK: - Style knobs (single place to tweak the look)
-  let pillColor: Color = .black
-  let pillStrokeColor: Color = .white.opacity(0.15)
+  // Style knobs
+  let widgetColor: Color = .black
   let waveColor: Color = .white
 
-  private let pillHeight: CGFloat = 28
-  private let collapsedWidth: CGFloat = 22
-  private let expandedWidth: CGFloat = 92
+  private let collapsedHeight: CGFloat = 34
+  private let baseWidth: CGFloat = 190 // fallback notch-ish width on notchless displays
 
-  var isHidden: Bool { status == .hidden }
+  private var notch: (width: CGFloat, height: CGFloat)? { ScreenNotch.current }
+  private var topWidth: CGFloat { notch?.width ?? baseWidth }
+  /// Push below the notch/menu bar so the widget "hangs" from it.
+  private var topInset: CGFloat { notch?.height ?? 26 }
 
-  private var pillWidth: CGFloat {
+  private var isActive: Bool {
     switch status {
-    case .hidden, .optionKeyPressed: return collapsedWidth
-    case .recording, .transcribing, .prewarming: return expandedWidth
+    case .recording, .transcribing, .prewarming: return true
+    case .hidden, .optionKeyPressed: return false
     }
   }
 
-  /// Normalized 0...1 amplitude from the audio meter.
-  private var level: Double {
-    min(1, meter.averagePower * 3)
+  /// Live streaming text takes priority while it exists; otherwise the final transcript.
+  private var hasText: Bool {
+    !confirmedText.isEmpty || !hypothesisText.isEmpty || !finalText.isEmpty
+  }
+
+  private var isVisible: Bool { status != .hidden || hasText }
+
+  /// The widget widens to fit text, up to a max.
+  private var contentWidth: CGFloat {
+    hasText ? max(topWidth, 420) : topWidth
   }
 
   var body: some View {
-    ZStack {
-      Capsule()
-        .fill(pillColor)
-        .overlay(
-          Capsule().strokeBorder(pillStrokeColor, lineWidth: 1)
-        )
-        .overlay { pillContent }
-        .frame(width: pillWidth, height: pillHeight)
-        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-        .opacity(status == .hidden ? 0 : 1)
-        .scaleEffect(status == .hidden ? 0.6 : 1, anchor: .top)
-        .blur(radius: status == .hidden ? 4 : 0)
-        .animation(.bouncy(duration: 0.3), value: status)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: pillWidth)
+    VStack(spacing: 0) {
+      Spacer().frame(height: topInset)
 
-      // Show tooltip when prewarming
-      if status == .prewarming {
-        Text("Model prewarming…")
-          .font(.system(size: 12, weight: .medium))
-          .foregroundColor(.white)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 4)
-          .background(
-            RoundedRectangle(cornerRadius: 4)
-              .fill(Color.black.opacity(0.8))
+      VStack(spacing: 8) {
+        // Soundwave row
+        if isActive {
+          SoundWaveBars(
+            level: min(1, meter.averagePower * 3),
+            mode: status == .recording ? .reactive : .indeterminate,
+            color: waveColor
           )
-          .offset(y: pillHeight / 2 + 16)
-          .transition(.opacity)
-          .zIndex(2)
+          .frame(height: 20)
+        }
+
+        // Streaming / final transcript
+        if hasText {
+          transcriptText
+            .frame(maxWidth: contentWidth - 32, alignment: .center)
+        }
       }
+      .padding(.horizontal, 18)
+      .padding(.vertical, 12)
+      .frame(minWidth: topWidth)
+      .background(
+        NotchShape(topCornerRadius: 10, bottomCornerRadius: 20)
+          .fill(widgetColor)
+          .overlay(
+            NotchShape(topCornerRadius: 10, bottomCornerRadius: 20)
+              .stroke(.white.opacity(0.08), lineWidth: 1)
+          )
+          .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+      )
+      .fixedSize()
+      .opacity(isVisible ? 1 : 0)
+      .scaleEffect(isVisible ? 1 : 0.9, anchor: .top)
+      .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isVisible)
+      .animation(.spring(response: 0.32, dampingFraction: 0.82), value: hasText)
     }
+    .frame(maxWidth: .infinity, alignment: .center)
     .enableInjection()
   }
 
   @ViewBuilder
-  private var pillContent: some View {
-    switch status {
-    case .hidden:
-      EmptyView()
-    case .optionKeyPressed:
-      Circle()
-        .fill(waveColor.opacity(0.6))
-        .frame(width: 5, height: 5)
-    case .recording:
-      SoundWaveBars(level: level, mode: .reactive, color: waveColor)
-        .padding(.horizontal, 12)
-    case .transcribing, .prewarming:
-      SoundWaveBars(level: 0, mode: .indeterminate, color: waveColor.opacity(0.85))
-        .padding(.horizontal, 12)
+  private var transcriptText: some View {
+    if !confirmedText.isEmpty || !hypothesisText.isEmpty {
+      // Confirmed text solid, hypothesis (in-progress) dimmed.
+      (
+        Text(confirmedText)
+          .foregroundColor(.white)
+          + Text(confirmedText.isEmpty ? "" : " ")
+          + Text(hypothesisText)
+          .foregroundColor(.white.opacity(0.45))
+      )
+      .font(.system(size: 14, weight: .medium))
+      .multilineTextAlignment(.center)
+      .lineLimit(4)
+    } else {
+      Text(finalText)
+        .font(.system(size: 14, weight: .medium))
+        .foregroundColor(.white)
+        .multilineTextAlignment(.center)
+        .lineLimit(6)
     }
   }
 }
 
-/// A tiny equalizer of vertical bars. In `.reactive` mode the bar heights track
-/// the audio `level`; in `.indeterminate` mode they sweep on their own (used
-/// while transcribing, when there is no live audio). Motion is driven by a
+/// A tiny equalizer of vertical bars. In `.reactive` mode the bar heights track the audio `level`;
+/// in `.indeterminate` mode they sweep on their own (used while transcribing). Motion is driven by a
 /// `TimelineView` so the bars animate continuously without external state.
 struct SoundWaveBars: View {
   enum Mode { case reactive, indeterminate }
@@ -114,12 +200,12 @@ struct SoundWaveBars: View {
   var level: Double
   var mode: Mode
   var color: Color
-  var barCount: Int = 7
+  var barCount: Int = 9
 
   private let barWidth: CGFloat = 3
   private let spacing: CGFloat = 3
   private let minHeight: CGFloat = 4
-  private let maxHeight: CGFloat = 18
+  private let maxHeight: CGFloat = 20
 
   var body: some View {
     TimelineView(.animation) { timeline in
@@ -135,34 +221,35 @@ struct SoundWaveBars: View {
   }
 
   private func barHeight(index: Int, time t: Double) -> CGFloat {
-    // Center bars are taller than the edges, like the reference waveform.
     let center = Double(barCount - 1) / 2
     let distanceFromCenter = abs(Double(index) - center) / max(center, 1)
-    let shape = 1 - 0.5 * distanceFromCenter // 1.0 at center → 0.5 at edges
-    let wobble = (sin(t * 7 + Double(index) * 0.9) + 1) / 2 // 0...1
+    let shape = 1 - 0.5 * distanceFromCenter
+    let wobble = (sin(t * 7 + Double(index) * 0.9) + 1) / 2
 
     let normalized: Double
     switch mode {
     case .reactive:
       let dynamic = level * (0.35 + 0.65 * wobble)
-      let idleBaseline = 0.06
-      normalized = max(idleBaseline, dynamic) * shape
+      normalized = max(0.06, dynamic) * shape
     case .indeterminate:
       normalized = (0.3 + 0.5 * wobble) * shape
     }
-
     return minHeight + (maxHeight - minHeight) * CGFloat(min(1, normalized))
   }
 }
 
 #Preview("HEX") {
   VStack(spacing: 16) {
-    TranscriptionIndicatorView(status: .hidden, meter: .init(averagePower: 0, peakPower: 0))
-    TranscriptionIndicatorView(status: .optionKeyPressed, meter: .init(averagePower: 0, peakPower: 0))
     TranscriptionIndicatorView(status: .recording, meter: .init(averagePower: 0.5, peakPower: 0.5))
+    TranscriptionIndicatorView(
+      status: .recording,
+      meter: .init(averagePower: 0.6, peakPower: 0.6),
+      confirmedText: "The quick brown fox",
+      hypothesisText: "jumps over"
+    )
     TranscriptionIndicatorView(status: .transcribing, meter: .init(averagePower: 0, peakPower: 0))
-    TranscriptionIndicatorView(status: .prewarming, meter: .init(averagePower: 0, peakPower: 0))
+    TranscriptionIndicatorView(status: .hidden, meter: .init(averagePower: 0, peakPower: 0), finalText: "Final transcript here.")
   }
-  .padding(60)
-  .background(Color.gray.opacity(0.3))
+  .frame(width: 700, height: 500)
+  .background(Color.gray.opacity(0.4))
 }

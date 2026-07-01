@@ -31,6 +31,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var selectedModel: String
 	public var useClipboardPaste: Bool
 	public var preventSystemSleep: Bool
+	/// When true (and a WhisperKit model is selected), show live streaming transcript while speaking.
+	public var useLiveTranscription: Bool
 	public var recordingAudioBehavior: RecordingAudioBehavior
 	public var minimumKeyTime: Double
 	public var copyToClipboard: Bool
@@ -63,6 +65,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		selectedModel: String = ParakeetModel.multilingualV3.identifier,
 		useClipboardPaste: Bool = true,
 		preventSystemSleep: Bool = true,
+		useLiveTranscription: Bool = true,
 		recordingAudioBehavior: RecordingAudioBehavior = .doNothing,
 		minimumKeyTime: Double = HexCoreConstants.defaultMinimumKeyTime,
 		copyToClipboard: Bool = false,
@@ -88,6 +91,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.selectedModel = selectedModel
 		self.useClipboardPaste = useClipboardPaste
 		self.preventSystemSleep = preventSystemSleep
+		self.useLiveTranscription = useLiveTranscription
 		self.recordingAudioBehavior = recordingAudioBehavior
 		self.minimumKeyTime = minimumKeyTime
 		self.copyToClipboard = copyToClipboard
@@ -135,6 +139,7 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case selectedModel
 	case useClipboardPaste
 	case preventSystemSleep
+	case useLiveTranscription
 	case recordingAudioBehavior
 	case pauseMediaOnRecord // Legacy
 	case minimumKeyTime
@@ -220,6 +225,7 @@ private enum HexSettingsSchema {
 		SettingsField(.selectedModel, keyPath: \.selectedModel, default: defaults.selectedModel).eraseToAny(),
 		SettingsField(.useClipboardPaste, keyPath: \.useClipboardPaste, default: defaults.useClipboardPaste).eraseToAny(),
 		SettingsField(.preventSystemSleep, keyPath: \.preventSystemSleep, default: defaults.preventSystemSleep).eraseToAny(),
+		SettingsField(.useLiveTranscription, keyPath: \.useLiveTranscription, default: defaults.useLiveTranscription).eraseToAny(),
 		SettingsField(
 			.recordingAudioBehavior,
 			keyPath: \.recordingAudioBehavior,

@@ -30,6 +30,10 @@ struct TranscriptionFeature {
     /// The most recent finished transcript, shown on screen after release.
     /// Cleared when a new recording starts or when cancelled/discarded.
     var transcript: String = ""
+    /// Tier C live streaming: stable confirmed text and the in-progress hypothesis tail,
+    /// shown while recording when live transcription is enabled.
+    var confirmedText: String = ""
+    var hypothesisText: String = ""
     @Shared(.hexSettings) var hexSettings: HexSettings
     @Shared(.isRemappingScratchpadFocused) var isRemappingScratchpadFocused: Bool = false
     @Shared(.modelBootstrapState) var modelBootstrapState: ModelBootstrapState
@@ -61,6 +65,9 @@ struct TranscriptionFeature {
 
     // Auto-dismiss the on-screen transcript after a short delay
     case dismissTranscript
+
+    // Tier C live streaming partial-text update
+    case liveTranscriptionUpdated(confirmed: String, hypothesis: String)
   }
 
   enum CancelID {
@@ -69,6 +76,7 @@ struct TranscriptionFeature {
     case recordingCleanup
     case transcription
     case transcriptDismiss
+    case liveStreaming
   }
 
   @Dependency(\.transcription) var transcription
@@ -137,6 +145,13 @@ struct TranscriptionFeature {
       case .dismissTranscript:
         state.transcript = ""
         return .cancel(id: CancelID.transcriptDismiss)
+
+      case let .liveTranscriptionUpdated(confirmed, hypothesis):
+        // Ignore late updates that arrive after recording ended.
+        guard state.isRecording else { return .none }
+        state.confirmedText = confirmed
+        state.hypothesisText = hypothesis
+        return .none
 
       // MARK: - Cancel/Discard Flow
 
@@ -302,9 +317,11 @@ private extension TranscriptionFeature {
     }
     state.isRecording = true
     state.transcript = "" // clear any previously shown transcript
+    state.confirmedText = ""
+    state.hypothesisText = ""
     let startTime = now
     state.recordingStartTime = startTime
-    
+
     // Capture the active application
     if let activeApp = NSWorkspace.shared.frontmostApplication {
       state.sourceAppBundleID = activeApp.bundleIdentifier
@@ -312,10 +329,30 @@ private extension TranscriptionFeature {
     }
     transcriptionFeatureLogger.notice("Recording started at \(startTime.ISO8601Format())")
 
+    // Tier C: live streaming is only available for WhisperKit models (Parakeet has no
+    // streaming API). The file-based transcription on release stays the source of truth.
+    let useLive = state.hexSettings.useLiveTranscription
+      && ParakeetModel(rawValue: state.hexSettings.selectedModel) == nil
+    let liveModel = state.hexSettings.selectedModel
+    let liveLanguage = state.hexSettings.outputLanguage
+    let liveEffect: Effect<Action> = useLive ? .run { send in
+      do {
+        let options = DecodingOptions(language: liveLanguage, detectLanguage: liveLanguage == nil)
+        let stream = try await transcription.startLiveTranscription(liveModel, options)
+        for await update in stream {
+          await send(.liveTranscriptionUpdated(confirmed: update.confirmed, hypothesis: update.hypothesis))
+        }
+      } catch {
+        transcriptionFeatureLogger.error("Live transcription failed: \(error.localizedDescription)")
+      }
+    }
+    .cancellable(id: CancelID.liveStreaming, cancelInFlight: true) : .none
+
     // Prevent system sleep during recording
     return .merge(
       .cancel(id: CancelID.recordingCleanup),
       .cancel(id: CancelID.transcriptDismiss), // a new recording supersedes any pending auto-dismiss
+      liveEffect,
       .run { [sleepManagement, preventSleep = state.hexSettings.preventSystemSleep] _ in
         // Play sound immediately for instant feedback
         soundEffect.play(.startRecording)
@@ -376,9 +413,14 @@ private extension TranscriptionFeature {
 
     return .merge(
       .cancel(id: CancelID.recordingStart),
+      .cancel(id: CancelID.liveStreaming),
       .run { [sleepManagement] send in
         // Allow system to sleep again
         await sleepManagement.allowSleep()
+
+        // Stop any live streaming session and wait for it to release the model before the
+        // authoritative file-based transcription runs (they share the WhisperKit instance).
+        await transcription.stopLiveTranscription()
 
         var audioURL: URL?
         defer {
@@ -471,7 +513,10 @@ private extension TranscriptionFeature {
     }
 
     // Surface the finished transcript on screen (monitor only; paste still happens below).
+    // The final file-based result replaces any live streaming partials.
     state.transcript = modifiedResult
+    state.confirmedText = ""
+    state.hypothesisText = ""
 
     guard !modifiedResult.isEmpty else {
       return .run { _ in
@@ -577,10 +622,14 @@ private extension TranscriptionFeature {
     state.isRecording = false
     state.isPrewarming = false
     state.transcript = ""
+    state.confirmedText = ""
+    state.hypothesisText = ""
 
     return .merge(
       .cancel(id: CancelID.transcription),
       .cancel(id: CancelID.recordingStart),
+      .cancel(id: CancelID.liveStreaming),
+      .run { _ in await transcription.stopLiveTranscription() },
       .run { [sleepManagement] _ in
         // Allow system to sleep again
         await sleepManagement.allowSleep()
@@ -602,10 +651,14 @@ private extension TranscriptionFeature {
     state.isRecording = false
     state.isPrewarming = false
     state.transcript = ""
+    state.confirmedText = ""
+    state.hypothesisText = ""
 
     // Silently discard - no sound effect
     return .merge(
       .cancel(id: CancelID.recordingStart),
+      .cancel(id: CancelID.liveStreaming),
+      .run { _ in await transcription.stopLiveTranscription() },
       .run { [sleepManagement] _ in
         // Allow system to sleep again
         await sleepManagement.allowSleep()
@@ -637,32 +690,15 @@ struct TranscriptionView: View {
   }
 
   var body: some View {
-    VStack(spacing: 8) {
-      TranscriptionIndicatorView(
-        status: status,
-        meter: store.meter
-      )
-
-      // Show the finished transcript on screen (monitor only; text is still
-      // pasted into the focused app as before).
-      if !store.transcript.isEmpty {
-        Text(store.transcript)
-          .font(.system(size: 14, weight: .medium))
-          .foregroundStyle(.white)
-          .multilineTextAlignment(.center)
-          .lineLimit(6)
-          .padding(.horizontal, 14)
-          .padding(.vertical, 9)
-          .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-              .fill(Color.black.opacity(0.85))
-              .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
-          )
-          .frame(maxWidth: 520)
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-    }
-    .animation(.easeInOut(duration: 0.2), value: store.transcript)
+    // The notch widget renders the soundwave + live streaming text (Tier C) while recording,
+    // and the finished transcript briefly after release.
+    TranscriptionIndicatorView(
+      status: status,
+      meter: store.meter,
+      confirmedText: store.confirmedText,
+      hypothesisText: store.hypothesisText,
+      finalText: store.transcript
+    )
     .task {
       await store.send(.task).finish()
     }

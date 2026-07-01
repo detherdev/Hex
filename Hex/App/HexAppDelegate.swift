@@ -99,12 +99,9 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 			return
 		}
 		let transcriptionStore = HexApp.appStore.scope(state: \.transcription, action: \.transcription)
-		// Anchor the indicator to the top-center of the screen so it "drops"
-		// from the top edge. The overlay window spans the full screen.frame, so
-		// this top gap must clear the menu bar / camera notch (~top-center) to
-		// avoid the pill being drawn behind the notch on notched displays.
+		// Anchor to the very top-center; the widget itself insets below the notch
+		// so it appears to extend out of the display notch.
 		let transcriptionView = TranscriptionView(store: transcriptionStore)
-			.padding(.top, 44)
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		invisibleWindow = InvisibleWindow.fromView(transcriptionView)
 		invisibleWindow?.orderFrontRegardless()

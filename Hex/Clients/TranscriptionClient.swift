@@ -18,11 +18,25 @@ private let parakeetLogger = HexLog.parakeet
 
 /// A client that downloads and loads WhisperKit models, then transcribes audio files using the loaded model.
 /// Exposes progress callbacks to report overall download-and-load percentage and transcription progress.
+/// A single real-time update from live streaming transcription.
+/// `confirmed` is stable text; `hypothesis` is the in-progress tail that may still change.
+struct LiveTranscriptionUpdate: Sendable, Equatable {
+  var confirmed: String
+  var hypothesis: String
+}
+
 @DependencyClient
 struct TranscriptionClient {
   /// Transcribes an audio file at the specified `URL` using the named `model`.
   /// Reports transcription progress via `progressCallback`.
   var transcribe: @Sendable (URL, String, DecodingOptions, @escaping (Progress) -> Void) async throws -> String
+
+  /// Starts real-time streaming transcription for a WhisperKit `model`, returning a stream of
+  /// (confirmed, hypothesis) updates. Parakeet models have no streaming API and yield nothing.
+  var startLiveTranscription: @Sendable (String, DecodingOptions) async throws -> AsyncStream<LiveTranscriptionUpdate>
+
+  /// Stops any in-progress live streaming transcription and releases its audio engine.
+  var stopLiveTranscription: @Sendable () async -> Void
 
   /// Ensures a model is downloaded (if missing) and loaded into memory, reporting progress via `progressCallback`.
   var downloadModel: @Sendable (String, @escaping (Progress) -> Void) async throws -> Void
@@ -45,6 +59,8 @@ extension TranscriptionClient: DependencyKey {
     let live = TranscriptionClientLive()
     return Self(
       transcribe: { try await live.transcribe(url: $0, model: $1, options: $2, progressCallback: $3) },
+      startLiveTranscription: { try await live.startLiveTranscription(model: $0, options: $1) },
+      stopLiveTranscription: { await live.stopLiveTranscription() },
       downloadModel: { try await live.downloadAndLoadModel(variant: $0, progressCallback: $1) },
       deleteModel: { try await live.deleteModel(variant: $0) },
       isModelDownloaded: { await live.isModelDownloaded($0) },
@@ -73,6 +89,10 @@ actor TranscriptionClientLive {
   /// The name of the currently loaded model, if any.
   private var currentModelName: String?
   private var parakeet: ParakeetClient = ParakeetClient()
+
+  /// Live streaming transcriber (Tier C) and the task running its realtime loop, if active.
+  private var liveTranscriber: AudioStreamTranscriber?
+  private var liveStreamTask: Task<Void, Never>?
 
   /// The base folder under which we store model data (e.g., ~/Library/Application Support/...).
   private lazy var modelsBaseFolder: URL = {
@@ -276,6 +296,67 @@ actor TranscriptionClientLive {
     // Concatenate results from all segments.
     let text = results.map(\.text).joined(separator: " ")
     return text
+  }
+
+  // MARK: - Live Streaming (Tier C)
+
+  /// Starts WhisperKit's real-time `AudioStreamTranscriber` using the already-loaded model,
+  /// streaming confirmed + hypothesis text. WhisperKit runs its own audio capture; the file-based
+  /// `transcribe` on release remains the source of truth for the pasted text.
+  func startLiveTranscription(
+    model: String,
+    options: DecodingOptions
+  ) async throws -> AsyncStream<LiveTranscriptionUpdate> {
+    // Parakeet/FluidAudio has no streaming API — nothing to stream.
+    guard !isParakeet(model) else { return AsyncStream { $0.finish() } }
+
+    // Ensure no prior session is running.
+    await stopLiveTranscription()
+
+    // Reuse the resident model, loading it only if needed (same guard as `transcribe`).
+    let resolved = await resolveVariant(model)
+    if whisperKit == nil || resolved != currentModelName {
+      unloadCurrentModel()
+      try await downloadAndLoadModel(variant: resolved) { _ in }
+    }
+    guard let whisperKit, let tokenizer = whisperKit.tokenizer else {
+      return AsyncStream { $0.finish() }
+    }
+
+    let (stream, continuation) = AsyncStream<LiveTranscriptionUpdate>.makeStream()
+    let transcriber = AudioStreamTranscriber(
+      audioEncoder: whisperKit.audioEncoder,
+      featureExtractor: whisperKit.featureExtractor,
+      segmentSeeker: whisperKit.segmentSeeker,
+      textDecoder: whisperKit.textDecoder,
+      tokenizer: tokenizer,
+      audioProcessor: AudioProcessor(),
+      decodingOptions: options
+    ) { _, newState in
+      let confirmed = newState.confirmedSegments.map(\.text).joined(separator: " ")
+      let hypothesis = newState.unconfirmedSegments.map(\.text).joined(separator: " ")
+      continuation.yield(LiveTranscriptionUpdate(confirmed: confirmed, hypothesis: hypothesis))
+    }
+
+    liveTranscriber = transcriber
+    liveStreamTask = Task {
+      do {
+        try await transcriber.startStreamTranscription()
+      } catch {
+        transcriptionLogger.error("Live transcription stopped: \(error.localizedDescription)")
+      }
+      continuation.finish()
+    }
+    return stream
+  }
+
+  /// Stops live streaming and waits for the realtime loop to fully exit so the model is free for
+  /// the file-based transcription that runs on hotkey release.
+  func stopLiveTranscription() async {
+    await liveTranscriber?.stopStreamTranscription()
+    await liveStreamTask?.value
+    liveStreamTask = nil
+    liveTranscriber = nil
   }
 
   // MARK: - Private Helpers
