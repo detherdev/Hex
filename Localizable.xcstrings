@@ -4,6 +4,9 @@
     "" : {
       "shouldTranslate" : false
     },
+    " " : {
+
+    },
     "%@ %@" : {
       "localizations" : {
         "en" : {
@@ -405,9 +408,6 @@
       }
     },
     "Microphone Selection" : {
-
-    },
-    "Model prewarming…" : {
 
     },
     "Modification Type" : {

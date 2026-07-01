@@ -480,8 +480,13 @@ private extension TranscriptionFeature {
       }
     }
 
+    // Drop WhisperKit's non-speech placeholders (e.g. "[BLANK_AUDIO]", "(silence)") so nothing
+    // is pasted when there was no speech.
+    let result = NonSpeechFilter.clean(result)
+
     // If empty text, nothing else to do
     guard !result.isEmpty else {
+      state.transcript = ""
       return .run { _ in
         FileManager.default.removeItemIfExists(at: audioURL)
       }
@@ -703,6 +708,31 @@ struct TranscriptionView: View {
       await store.send(.task).finish()
     }
     .enableInjection()
+  }
+}
+
+// MARK: - Non-speech placeholder filter
+
+/// Removes Whisper's non-speech placeholder tokens (e.g. "[BLANK_AUDIO]", "(silence)", "[MUSIC]")
+/// so silence/noise doesn't get pasted as bracketed text.
+private enum NonSpeechFilter {
+  private static let tokens = [
+    "blank[ _]?audio", "silence", "inaudible", "music", "noise",
+    "applause", "laughter", "no speech", "sound",
+  ]
+
+  static func clean(_ text: String) -> String {
+    var output = text
+    for token in tokens {
+      for (open, close) in [("\\[", "\\]"), ("\\(", "\\)")] {
+        output = output.replacingOccurrences(
+          of: "\(open)\\s*\(token)\\s*\(close)",
+          with: "",
+          options: [.regularExpression, .caseInsensitive]
+        )
+      }
+    }
+    return output.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 

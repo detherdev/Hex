@@ -65,7 +65,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		selectedModel: String = ParakeetModel.multilingualV3.identifier,
 		useClipboardPaste: Bool = true,
 		preventSystemSleep: Bool = true,
-		useLiveTranscription: Bool = true,
+		useLiveTranscription: Bool = false,
 		recordingAudioBehavior: RecordingAudioBehavior = .doNothing,
 		minimumKeyTime: Double = HexCoreConstants.defaultMinimumKeyTime,
 		copyToClipboard: Bool = false,

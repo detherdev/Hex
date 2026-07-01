@@ -112,6 +112,15 @@ struct TranscriptionIndicatorView: View {
     }
   }
 
+  /// Highly responsive 0...1 level for the soundwave: takes the louder of average/peak power,
+  /// subtracts a small noise floor (so silence stays flat), and applies a compressive curve so
+  /// even quiet speech visibly moves the bars.
+  private var waveLevel: Double {
+    let amplitude = max(meter.averagePower, meter.peakPower * 0.85)
+    let aboveFloor = max(0, amplitude - 0.015)
+    return min(1, pow(aboveFloor, 0.5) * 3.0)
+  }
+
   /// Live streaming text takes priority while it exists; otherwise the final transcript.
   private var hasText: Bool {
     !confirmedText.isEmpty || !hypothesisText.isEmpty || !finalText.isEmpty
@@ -132,11 +141,11 @@ struct TranscriptionIndicatorView: View {
         // Soundwave row
         if isActive {
           SoundWaveBars(
-            level: min(1, meter.averagePower * 3),
+            level: waveLevel,
             mode: status == .recording ? .reactive : .indeterminate,
             color: waveColor
           )
-          .frame(height: 20)
+          .frame(height: 24)
         }
 
         // Streaming / final transcript
@@ -204,8 +213,8 @@ struct SoundWaveBars: View {
 
   private let barWidth: CGFloat = 3
   private let spacing: CGFloat = 3
-  private let minHeight: CGFloat = 4
-  private let maxHeight: CGFloat = 20
+  private let minHeight: CGFloat = 3
+  private let maxHeight: CGFloat = 24
 
   var body: some View {
     TimelineView(.animation) { timeline in
@@ -223,14 +232,15 @@ struct SoundWaveBars: View {
   private func barHeight(index: Int, time t: Double) -> CGFloat {
     let center = Double(barCount - 1) / 2
     let distanceFromCenter = abs(Double(index) - center) / max(center, 1)
-    let shape = 1 - 0.5 * distanceFromCenter
-    let wobble = (sin(t * 7 + Double(index) * 0.9) + 1) / 2
+    let shape = 1 - 0.35 * distanceFromCenter // fuller across the width
+    let wobble = (sin(t * 9 + Double(index) * 0.9) + 1) / 2
 
     let normalized: Double
     switch mode {
     case .reactive:
-      let dynamic = level * (0.35 + 0.65 * wobble)
-      normalized = max(0.06, dynamic) * shape
+      // Mostly level-driven so the bars visibly track your voice; a little wobble keeps it alive.
+      let dynamic = level * (0.7 + 0.3 * wobble)
+      normalized = max(0.04, dynamic) * shape
     case .indeterminate:
       normalized = (0.3 + 0.5 * wobble) * shape
     }
