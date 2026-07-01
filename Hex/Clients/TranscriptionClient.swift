@@ -61,7 +61,7 @@ extension TranscriptionClient: DependencyKey {
       transcribe: { try await live.transcribe(url: $0, model: $1, options: $2, progressCallback: $3) },
       startLiveTranscription: { try await live.startLiveTranscription(model: $0, options: $1) },
       stopLiveTranscription: { await live.stopLiveTranscription() },
-      downloadModel: { try await live.downloadAndLoadModel(variant: $0, progressCallback: $1) },
+      downloadModel: { try await live.ensureModelLoaded($0, progressCallback: $1) },
       deleteModel: { try await live.deleteModel(variant: $0) },
       isModelDownloaded: { await live.isModelDownloaded($0) },
       getRecommendedModels: { await live.getRecommendedModels() },
@@ -94,6 +94,12 @@ actor TranscriptionClientLive {
   private var liveTranscriber: AudioStreamTranscriber?
   private var liveStreamTask: Task<Void, Never>?
 
+  /// In-flight model download/load, kept in a detached task so it survives cancellation of the
+  /// caller (e.g. a new recording cancelling the previous transcription) and dedupes concurrent
+  /// callers requesting the same model. Cleared only when the download itself finishes.
+  private var inFlightLoad: (model: String, generation: Int, task: Task<Void, Error>)?
+  private var loadGeneration = 0
+
   /// The base folder under which we store model data (e.g., ~/Library/Application Support/...).
   private lazy var modelsBaseFolder: URL = {
     do {
@@ -104,6 +110,34 @@ actor TranscriptionClientLive {
   }()
 
   // MARK: - Public Methods
+
+  /// Ensures `variant` is downloaded+loaded, but runs the actual download in a detached task so it
+  /// survives cancellation of the caller (a new recording cancels the previous transcription — that
+  /// must NOT abort a long model download), and dedupes concurrent callers for the same model.
+  func ensureModelLoaded(_ variant: String, progressCallback: @escaping (Progress) -> Void) async throws {
+    // Join an in-flight download for the same model instead of starting a duplicate.
+    if let existing = inFlightLoad, existing.model == variant {
+      try await existing.task.value
+      return
+    }
+    loadGeneration += 1
+    let generation = loadGeneration
+    // Unstructured task: NOT cancelled when the calling effect (transcription) is cancelled, so a
+    // new recording can't abort the download.
+    let task = Task { try await self.downloadAndLoadModel(variant: variant, progressCallback: progressCallback) }
+    inFlightLoad = (variant, generation, task)
+    // Clear the slot when the DOWNLOAD finishes (not when a caller is cancelled), so cancelled
+    // callers never orphan the download or spawn a duplicate.
+    Task { [weak self] in
+      _ = try? await task.value
+      await self?.clearInFlightLoad(generation)
+    }
+    try await task.value
+  }
+
+  private func clearInFlightLoad(_ generation: Int) {
+    if inFlightLoad?.generation == generation { inFlightLoad = nil }
+  }
 
   /// Ensures the given `variant` model is downloaded and loaded, reporting
   /// overall progress (0%–50% for downloading, 50%–100% for loading).
@@ -251,7 +285,7 @@ actor TranscriptionClientLive {
     if isParakeet(model) {
       transcriptionLogger.notice("Transcribing with Parakeet model=\(model) file=\(url.lastPathComponent)")
       let startLoad = Date()
-      try await downloadAndLoadModel(variant: model) { p in
+      try await ensureModelLoaded(model) { p in
         progressCallback(p)
       }
       transcriptionLogger.info("Parakeet ensureLoaded took \(String(format: "%.2f", Date().timeIntervalSince(startLoad)))s")
@@ -268,7 +302,7 @@ actor TranscriptionClientLive {
     if whisperKit == nil || model != currentModelName {
       unloadCurrentModel()
       let startLoad = Date()
-      try await downloadAndLoadModel(variant: model) { p in
+      try await ensureModelLoaded(model) { p in
         // Debug logging, or scale as desired:
         progressCallback(p)
       }
