@@ -12,40 +12,19 @@ struct HexApp: App {
 
 	@NSApplicationDelegateAdaptor(HexAppDelegate.self) var appDelegate
   
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarCopyLastTranscriptButton()
-
-            Button("Settings…") {
-                appDelegate.presentSettingsView()
-            }.keyboardShortcut(",")
-
-            CheckForUpdatesView()
-			
-			Divider()
-			
-			Button("Quit Hex") {
-				NSApplication.shared.terminate(nil)
-			}.keyboardShortcut("q")
-		} label: {
-			if let image = NSImage(named: "HexIcon").map({
-				let ratio = $0.size.height / $0.size.width
-				$0.size.height = 18
-				$0.size.width = 18 / ratio
-				return $0
-			}) {
-				Image(nsImage: image)
-			} else {
-				Image(systemName: "hexagon")
-			}
+	var body: some Scene {
+		// No menu-bar status item (removed the hexagon MenuBarExtra). The app
+		// keeps a dock icon (see HexAppDelegate.updateAppMode) so the standard
+		// macOS app menu — Settings (⌘,) and Quit (⌘Q) — stays available, and a
+		// Settings scene backs ⌘, without any always-on menu-bar icon.
+		Settings {
+			AppView(store: HexApp.appStore)
 		}
 		.commands {
+			// The Settings scene already provides the standard "Settings…" (⌘,)
+			// item, so we only add Check for Updates here to avoid a duplicate.
 			CommandGroup(after: .appInfo) {
 				CheckForUpdatesView()
-
-				Button("Settings…") {
-					appDelegate.presentSettingsView()
-				}.keyboardShortcut(",")
 			}
 
 			CommandGroup(replacing: .help) {}
