@@ -99,7 +99,10 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 			return
 		}
 		let transcriptionStore = HexApp.appStore.scope(state: \.transcription, action: \.transcription)
-		let transcriptionView = TranscriptionView(store: transcriptionStore).padding().padding(.top).padding(.top)
+		// Anchor the indicator to the top-center of the screen so it "drops"
+		// from the top edge (small gap for a floating look).
+		let transcriptionView = TranscriptionView(store: transcriptionStore)
+			.padding(.top, 8)
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		invisibleWindow = InvisibleWindow.fromView(transcriptionView)
 		invisibleWindow?.orderFrontRegardless()

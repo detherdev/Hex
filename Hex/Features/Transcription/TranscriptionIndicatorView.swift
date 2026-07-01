@@ -1,17 +1,21 @@
 //
-//  HexCapsuleView.swift
+//  TranscriptionIndicatorView.swift
 //  Hex
 //
 //  Created by Kit Langton on 1/25/25.
+//  Restyled for xwhisper: dark top-center pill with a minimal soundwave.
+//
 
 import AppKit
 import Inject
-import Pow
 import SwiftUI
 
+/// A minimal, dark "pill" that drops from the top-center of the screen while
+/// recording / transcribing. During recording it shows a live soundwave driven
+/// by the audio meter; while transcribing it shows an indeterminate shimmer.
 struct TranscriptionIndicatorView: View {
   @ObserveInjection var inject
-  
+
   enum Status {
     case hidden
     case optionKeyPressed
@@ -23,150 +27,142 @@ struct TranscriptionIndicatorView: View {
   var status: Status
   var meter: Meter
 
-  let transcribeBaseColor: Color = .blue
-  private var backgroundColor: Color {
+  // MARK: - Style knobs (single place to tweak the look)
+  let pillColor: Color = .black
+  let pillStrokeColor: Color = .white.opacity(0.15)
+  let waveColor: Color = .white
+
+  private let pillHeight: CGFloat = 28
+  private let collapsedWidth: CGFloat = 22
+  private let expandedWidth: CGFloat = 92
+
+  var isHidden: Bool { status == .hidden }
+
+  private var pillWidth: CGFloat {
     switch status {
-    case .hidden: return Color.clear
-    case .optionKeyPressed: return Color.black
-    case .recording:
-      return mixedColor(mixedNSColor(.red, with: .black, by: 0.5), with: .red, by: meter.averagePower * 3)
-    case .transcribing: return mixedColor(.blue, with: .black, by: 0.5)
-    case .prewarming: return mixedColor(.blue, with: .black, by: 0.5)
+    case .hidden, .optionKeyPressed: return collapsedWidth
+    case .recording, .transcribing, .prewarming: return expandedWidth
     }
   }
 
-  private var strokeColor: Color {
-    switch status {
-    case .hidden: return Color.clear
-    case .optionKeyPressed: return Color.black
-    case .recording: return mixedColor(.red, with: .white, by: 0.1).opacity(0.6)
-    case .transcribing: return mixedColor(.blue, with: .white, by: 0.1).opacity(0.6)
-    case .prewarming: return mixedColor(.blue, with: .white, by: 0.1).opacity(0.6)
-    }
+  /// Normalized 0...1 amplitude from the audio meter.
+  private var level: Double {
+    min(1, meter.averagePower * 3)
   }
-
-  private func mixedColor(_ color: NSColor, with otherColor: NSColor, by fraction: Double) -> Color {
-    Color(nsColor: mixedNSColor(color, with: otherColor, by: fraction))
-  }
-
-  private func mixedNSColor(_ color: NSColor, with otherColor: NSColor, by fraction: Double) -> NSColor {
-    let clampedFraction = min(max(fraction, 0), 1)
-    return color.blended(withFraction: clampedFraction, of: otherColor) ?? color
-  }
-
-  private var innerShadowColor: Color {
-    switch status {
-    case .hidden: return Color.clear
-    case .optionKeyPressed: return Color.clear
-    case .recording: return Color.red
-    case .transcribing: return transcribeBaseColor
-    case .prewarming: return transcribeBaseColor
-    }
-  }
-
-  private let cornerRadius: CGFloat = 8
-  private let baseWidth: CGFloat = 16
-  private let expandedWidth: CGFloat = 56
-
-  var isHidden: Bool {
-    status == .hidden
-  }
-
-  @State var transcribeEffect = 0
 
   var body: some View {
-    let averagePower = min(1, meter.averagePower * 3)
-    let peakPower = min(1, meter.peakPower * 3)
     ZStack {
       Capsule()
-        .fill(backgroundColor.shadow(.inner(color: innerShadowColor, radius: 4)))
-        .overlay {
-          Capsule()
-            .stroke(strokeColor, lineWidth: 1)
-            .blendMode(.screen)
-        }
-        .overlay(alignment: .center) {
-          RoundedRectangle(cornerRadius: cornerRadius)
-            .fill(Color.red.opacity(status == .recording ? (averagePower < 0.1 ? averagePower / 0.1 : 1) : 0))
-            .blur(radius: 2)
-            .blendMode(.screen)
-            .padding(6)
-        }
-        .overlay(alignment: .center) {
-          RoundedRectangle(cornerRadius: cornerRadius)
-            .fill(Color.white.opacity(status == .recording ? (averagePower < 0.1 ? averagePower / 0.1 : 0.5) : 0))
-            .blur(radius: 1)
-            .blendMode(.screen)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(7)
-        }
-        .overlay(alignment: .center) {
-          GeometryReader { proxy in
-            RoundedRectangle(cornerRadius: cornerRadius)
-              .fill(Color.red.opacity(status == .recording ? (peakPower < 0.1 ? (peakPower / 0.1) * 0.5 : 0.5) : 0))
-              .frame(width: max(proxy.size.width * (peakPower + 0.6), 0), height: proxy.size.height, alignment: .center)
-              .frame(maxWidth: .infinity, alignment: .center)
-              .blur(radius: 4)
-              .blendMode(.screen)
-          }.padding(6)
-        }
-        .cornerRadius(cornerRadius)
-        .shadow(
-          color: status == .recording ? .red.opacity(averagePower) : .red.opacity(0),
-          radius: 4
+        .fill(pillColor)
+        .overlay(
+          Capsule().strokeBorder(pillStrokeColor, lineWidth: 1)
         )
-        .shadow(
-          color: status == .recording ? .red.opacity(averagePower * 0.5) : .red.opacity(0),
-          radius: 8
-        )
-        .animation(.interactiveSpring(), value: meter)
-        .frame(
-          width: status == .recording ? expandedWidth : baseWidth,
-          height: baseWidth
-        )
+        .overlay { pillContent }
+        .frame(width: pillWidth, height: pillHeight)
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
         .opacity(status == .hidden ? 0 : 1)
-        .scaleEffect(status == .hidden ? 0.0 : 1)
+        .scaleEffect(status == .hidden ? 0.6 : 1, anchor: .top)
         .blur(radius: status == .hidden ? 4 : 0)
         .animation(.bouncy(duration: 0.3), value: status)
-        .changeEffect(.glow(color: .red.opacity(0.5), radius: 8), value: status)
-        .changeEffect(.shine(angle: .degrees(0), duration: 0.6), value: transcribeEffect)
-        .compositingGroup()
-        .task(id: status == .transcribing) {
-          while status == .transcribing, !Task.isCancelled {
-            transcribeEffect += 1
-            try? await Task.sleep(for: .seconds(0.25))
-          }
-        }
-      
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: pillWidth)
+
       // Show tooltip when prewarming
       if status == .prewarming {
-        VStack(spacing: 4) {
-          Text("Model prewarming...")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundColor(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-              RoundedRectangle(cornerRadius: 4)
-                .fill(Color.black.opacity(0.8))
-            )
-        }
-        .offset(y: -24)
-        .transition(.opacity)
-        .zIndex(2)
+        Text("Model prewarming…")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundColor(.white)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+          .background(
+            RoundedRectangle(cornerRadius: 4)
+              .fill(Color.black.opacity(0.8))
+          )
+          .offset(y: pillHeight / 2 + 16)
+          .transition(.opacity)
+          .zIndex(2)
       }
     }
     .enableInjection()
   }
+
+  @ViewBuilder
+  private var pillContent: some View {
+    switch status {
+    case .hidden:
+      EmptyView()
+    case .optionKeyPressed:
+      Circle()
+        .fill(waveColor.opacity(0.6))
+        .frame(width: 5, height: 5)
+    case .recording:
+      SoundWaveBars(level: level, mode: .reactive, color: waveColor)
+        .padding(.horizontal, 12)
+    case .transcribing, .prewarming:
+      SoundWaveBars(level: 0, mode: .indeterminate, color: waveColor.opacity(0.85))
+        .padding(.horizontal, 12)
+    }
+  }
+}
+
+/// A tiny equalizer of vertical bars. In `.reactive` mode the bar heights track
+/// the audio `level`; in `.indeterminate` mode they sweep on their own (used
+/// while transcribing, when there is no live audio). Motion is driven by a
+/// `TimelineView` so the bars animate continuously without external state.
+struct SoundWaveBars: View {
+  enum Mode { case reactive, indeterminate }
+
+  var level: Double
+  var mode: Mode
+  var color: Color
+  var barCount: Int = 7
+
+  private let barWidth: CGFloat = 3
+  private let spacing: CGFloat = 3
+  private let minHeight: CGFloat = 4
+  private let maxHeight: CGFloat = 18
+
+  var body: some View {
+    TimelineView(.animation) { timeline in
+      let t = timeline.date.timeIntervalSinceReferenceDate
+      HStack(spacing: spacing) {
+        ForEach(0 ..< barCount, id: \.self) { index in
+          Capsule()
+            .fill(color)
+            .frame(width: barWidth, height: barHeight(index: index, time: t))
+        }
+      }
+    }
+  }
+
+  private func barHeight(index: Int, time t: Double) -> CGFloat {
+    // Center bars are taller than the edges, like the reference waveform.
+    let center = Double(barCount - 1) / 2
+    let distanceFromCenter = abs(Double(index) - center) / max(center, 1)
+    let shape = 1 - 0.5 * distanceFromCenter // 1.0 at center → 0.5 at edges
+    let wobble = (sin(t * 7 + Double(index) * 0.9) + 1) / 2 // 0...1
+
+    let normalized: Double
+    switch mode {
+    case .reactive:
+      let dynamic = level * (0.35 + 0.65 * wobble)
+      let idleBaseline = 0.06
+      normalized = max(idleBaseline, dynamic) * shape
+    case .indeterminate:
+      normalized = (0.3 + 0.5 * wobble) * shape
+    }
+
+    return minHeight + (maxHeight - minHeight) * CGFloat(min(1, normalized))
+  }
 }
 
 #Preview("HEX") {
-  VStack(spacing: 8) {
+  VStack(spacing: 16) {
     TranscriptionIndicatorView(status: .hidden, meter: .init(averagePower: 0, peakPower: 0))
     TranscriptionIndicatorView(status: .optionKeyPressed, meter: .init(averagePower: 0, peakPower: 0))
     TranscriptionIndicatorView(status: .recording, meter: .init(averagePower: 0.5, peakPower: 0.5))
     TranscriptionIndicatorView(status: .transcribing, meter: .init(averagePower: 0, peakPower: 0))
     TranscriptionIndicatorView(status: .prewarming, meter: .init(averagePower: 0, peakPower: 0))
   }
-  .padding(40)
+  .padding(60)
+  .background(Color.gray.opacity(0.3))
 }
