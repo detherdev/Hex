@@ -59,10 +59,10 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	private var shouldOpenForegroundUIOnLaunch: Bool {
-		// When Hex launches at login, stay quietly in the menu bar regardless of
-		// the dock-icon preference. Users who enabled "Open on Login" expect a
-		// background launch; the Settings window can be opened later from the
-		// menu bar item or ⌘, when needed.
+		// When Hex launches at login, stay quiet (no foreground Settings window)
+		// regardless of the dock-icon preference. Users who enabled "Open on
+		// Login" expect a background launch; the Settings window can be opened
+		// later from the dock icon or ⌘, when needed.
 		!launchedAtLogin
 	}
 
@@ -100,9 +100,11 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 		}
 		let transcriptionStore = HexApp.appStore.scope(state: \.transcription, action: \.transcription)
 		// Anchor the indicator to the top-center of the screen so it "drops"
-		// from the top edge (small gap for a floating look).
+		// from the top edge. The overlay window spans the full screen.frame, so
+		// this top gap must clear the menu bar / camera notch (~top-center) to
+		// avoid the pill being drawn behind the notch on notched displays.
 		let transcriptionView = TranscriptionView(store: transcriptionStore)
-			.padding(.top, 8)
+			.padding(.top, 44)
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		invisibleWindow = InvisibleWindow.fromView(transcriptionView)
 		invisibleWindow?.orderFrontRegardless()
@@ -142,12 +144,13 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 
 	@MainActor
 	private func updateAppMode() {
-		appLogger.debug("showDockIcon = \(self.hexSettings.showDockIcon)")
-		if self.hexSettings.showDockIcon {
-			NSApp.setActivationPolicy(.regular)
-		} else {
-			NSApp.setActivationPolicy(.accessory)
-		}
+		// xwhisper removed the menu-bar status item, so the dock icon is now the
+		// only always-available way to reach Settings/Quit and to give the app a
+		// standard macOS menu bar. Force .regular unconditionally so a user can
+		// never end up with no dock icon AND no menu bar (which would leave the
+		// app reachable only via the "force quit hex" voice command).
+		appLogger.debug("showDockIcon = \(self.hexSettings.showDockIcon) (forcing .regular)")
+		NSApp.setActivationPolicy(.regular)
 	}
 
 	func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {

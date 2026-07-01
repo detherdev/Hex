@@ -58,6 +58,9 @@ struct TranscriptionFeature {
 
     // Model availability
     case modelMissing
+
+    // Auto-dismiss the on-screen transcript after a short delay
+    case dismissTranscript
   }
 
   enum CancelID {
@@ -65,6 +68,7 @@ struct TranscriptionFeature {
     case recordingStart
     case recordingCleanup
     case transcription
+    case transcriptDismiss
   }
 
   @Dependency(\.transcription) var transcription
@@ -75,6 +79,7 @@ struct TranscriptionFeature {
   @Dependency(\.sleepManagement) var sleepManagement
   @Dependency(\.date.now) var now
   @Dependency(\.transcriptPersistence) var transcriptPersistence
+  @Dependency(\.continuousClock) var clock
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -128,6 +133,10 @@ struct TranscriptionFeature {
 
       case .modelMissing:
         return .none
+
+      case .dismissTranscript:
+        state.transcript = ""
+        return .cancel(id: CancelID.transcriptDismiss)
 
       // MARK: - Cancel/Discard Flow
 
@@ -306,6 +315,7 @@ private extension TranscriptionFeature {
     // Prevent system sleep during recording
     return .merge(
       .cancel(id: CancelID.recordingCleanup),
+      .cancel(id: CancelID.transcriptDismiss), // a new recording supersedes any pending auto-dismiss
       .run { [sleepManagement, preventSleep = state.hexSettings.preventSystemSleep] _ in
         // Play sound immediately for instant feedback
         soundEffect.play(.startRecording)
@@ -473,21 +483,31 @@ private extension TranscriptionFeature {
     let sourceAppName = state.sourceAppName
     let transcriptionHistory = state.$transcriptionHistory
 
-    return .run { send in
-      do {
-        try await finalizeRecordingAndStoreTranscript(
-          result: modifiedResult,
-          duration: duration,
-          sourceAppBundleID: sourceAppBundleID,
-          sourceAppName: sourceAppName,
-          audioURL: audioURL,
-          transcriptionHistory: transcriptionHistory
-        )
-      } catch {
-        await send(.transcriptionError(error, audioURL))
+    return .merge(
+      .run { send in
+        do {
+          try await finalizeRecordingAndStoreTranscript(
+            result: modifiedResult,
+            duration: duration,
+            sourceAppBundleID: sourceAppBundleID,
+            sourceAppName: sourceAppName,
+            audioURL: audioURL,
+            transcriptionHistory: transcriptionHistory
+          )
+        } catch {
+          await send(.transcriptionError(error, audioURL))
+        }
       }
-    }
-    .cancellable(id: CancelID.transcription)
+      .cancellable(id: CancelID.transcription),
+      // Auto-dismiss the on-screen transcript after a short delay so it does not
+      // linger over the desktop until the next recording. cancelInFlight resets
+      // the timer if another transcript arrives first.
+      .run { send in
+        try await clock.sleep(for: .seconds(4))
+        await send(.dismissTranscript)
+      }
+      .cancellable(id: CancelID.transcriptDismiss, cancelInFlight: true)
+    )
   }
 
   func handleTranscriptionError(
@@ -634,9 +654,9 @@ struct TranscriptionView: View {
           .padding(.horizontal, 14)
           .padding(.vertical, 9)
           .background(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
               .fill(Color.black.opacity(0.85))
-              .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
+              .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
           )
           .frame(maxWidth: 520)
           .transition(.move(edge: .top).combined(with: .opacity))
