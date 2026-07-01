@@ -4,9 +4,6 @@
     "" : {
       "shouldTranslate" : false
     },
-    "(%@)" : {
-
-    },
     "%@ %@" : {
       "localizations" : {
         "en" : {
@@ -410,7 +407,7 @@
     "Microphone Selection" : {
 
     },
-    "Model prewarming..." : {
+    "Model prewarming…" : {
 
     },
     "Modification Type" : {
@@ -539,9 +536,6 @@
     "Preview" : {
 
     },
-    "Quit" : {
-
-    },
     "Refresh available input devices" : {
 
     },
@@ -612,6 +606,7 @@
     },
     "Settings..." : {
       "comment" : "button in top bar for opening settings",
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -711,6 +706,9 @@
       }
     },
     "Transforms" : {
+
+    },
+    "Unavailable Device" : {
 
     },
     "Unlimited" : {
