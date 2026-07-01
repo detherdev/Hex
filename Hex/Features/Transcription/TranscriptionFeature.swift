@@ -695,14 +695,11 @@ struct TranscriptionView: View {
   }
 
   var body: some View {
-    // The notch widget renders the soundwave + live streaming text (Tier C) while recording,
-    // and the finished transcript briefly after release.
+    // The notch bar renders the black-and-white scrolling waveform while recording.
+    // Transcribed text is pasted into the focused app; it is no longer previewed here.
     TranscriptionIndicatorView(
       status: status,
-      meter: store.meter,
-      confirmedText: store.confirmedText,
-      hypothesisText: store.hypothesisText,
-      finalText: store.transcript
+      meter: store.meter
     )
     .task {
       await store.send(.task).finish()
