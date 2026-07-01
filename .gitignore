@@ -21,3 +21,6 @@ node_modules/
 
 # Claude
 .claude/
+
+# built artifacts
+*.dmg
