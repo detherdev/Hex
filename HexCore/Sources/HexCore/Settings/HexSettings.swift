@@ -52,6 +52,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var geminiPromptStructuringEnabled: Bool
 	public var geminiModel: String
 	public var geminiSystemPrompt: String
+	public var lowercaseTranscripts: Bool
+	public var removePunctuation: Bool
 
 	private mutating func normalizeDoubleTapSettings() {
 		if !doubleTapLockEnabled {
@@ -87,7 +89,9 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		wordRemappings: [WordRemapping] = [],
 		geminiPromptStructuringEnabled: Bool = false,
 		geminiModel: String = GeminiPromptStructuring.defaultModel,
-		geminiSystemPrompt: String = GeminiPromptStructuring.defaultSystemPrompt
+		geminiSystemPrompt: String = GeminiPromptStructuring.defaultSystemPrompt,
+		lowercaseTranscripts: Bool = false,
+		removePunctuation: Bool = false
 	) {
 		self.soundEffectsEnabled = soundEffectsEnabled
 		self.soundEffectsVolume = soundEffectsVolume
@@ -117,6 +121,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.geminiPromptStructuringEnabled = geminiPromptStructuringEnabled
 		self.geminiModel = geminiModel
 		self.geminiSystemPrompt = geminiSystemPrompt
+		self.lowercaseTranscripts = lowercaseTranscripts
+		self.removePunctuation = removePunctuation
 		normalizeDoubleTapSettings()
 	}
 
@@ -169,6 +175,8 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case geminiPromptStructuringEnabled
 	case geminiModel
 	case geminiSystemPrompt
+	case lowercaseTranscripts
+	case removePunctuation
 }
 
 private struct SettingsField<Value: Codable & Sendable> {
@@ -305,6 +313,8 @@ private enum HexSettingsSchema {
 		).eraseToAny(),
 		SettingsField(.geminiPromptStructuringEnabled, keyPath: \.geminiPromptStructuringEnabled, default: defaults.geminiPromptStructuringEnabled).eraseToAny(),
 		SettingsField(.geminiModel, keyPath: \.geminiModel, default: defaults.geminiModel).eraseToAny(),
-		SettingsField(.geminiSystemPrompt, keyPath: \.geminiSystemPrompt, default: defaults.geminiSystemPrompt).eraseToAny()
+		SettingsField(.geminiSystemPrompt, keyPath: \.geminiSystemPrompt, default: defaults.geminiSystemPrompt).eraseToAny(),
+		SettingsField(.lowercaseTranscripts, keyPath: \.lowercaseTranscripts, default: defaults.lowercaseTranscripts).eraseToAny(),
+		SettingsField(.removePunctuation, keyPath: \.removePunctuation, default: defaults.removePunctuation).eraseToAny()
 	]
 }

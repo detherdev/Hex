@@ -135,6 +135,10 @@ struct SettingsFeature {
     case resetGeminiSystemPrompt
     case testGeminiConnection
     case geminiConnectionTestResponded(Bool, String)
+
+    // Paste formatting transforms
+    case setLowercaseTranscripts(Bool)
+    case setRemovePunctuation(Bool)
   }
 
   @Dependency(\.keyEventMonitor) var keyEventMonitor
@@ -426,6 +430,14 @@ struct SettingsFeature {
 
       case let .setRemappingScratchpadFocused(isFocused):
         state.$isRemappingScratchpadFocused.withLock { $0 = isFocused }
+        return .none
+
+      case let .setLowercaseTranscripts(enabled):
+        state.$hexSettings.withLock { $0.lowercaseTranscripts = enabled }
+        return .none
+
+      case let .setRemovePunctuation(enabled):
+        state.$hexSettings.withLock { $0.removePunctuation = enabled }
         return .none
 
       case .startSettingPasteLastTranscriptHotkey:
