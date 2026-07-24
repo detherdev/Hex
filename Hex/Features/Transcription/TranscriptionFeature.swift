@@ -88,6 +88,8 @@ struct TranscriptionFeature {
   @Dependency(\.date.now) var now
   @Dependency(\.transcriptPersistence) var transcriptPersistence
   @Dependency(\.continuousClock) var clock
+  @Dependency(\.gemini) var gemini
+  @Dependency(\.keychain) var keychain
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -533,11 +535,43 @@ private extension TranscriptionFeature {
     let sourceAppName = state.sourceAppName
     let transcriptionHistory = state.$transcriptionHistory
 
+    // Optional Gemini prompt structuring. When enabled with a stored API key, the
+    // post-processed transcript is rewritten into a structured coding prompt; the
+    // spec + the original transcript is then pasted. On any Gemini failure we fall
+    // back to pasting the transcript unchanged so a network error never loses a
+    // dictation. (The on-screen transcript still shows what you actually said.)
+    let geminiEnabled = state.hexSettings.geminiPromptStructuringEnabled
+    let geminiModel = state.hexSettings.geminiModel
+    let geminiSystemPrompt = state.hexSettings.geminiSystemPrompt
+    let geminiAPIKey = geminiEnabled ? (keychain.get(GeminiClient.apiKeyAccount) ?? "") : ""
+    let shouldStructure = geminiEnabled && !geminiAPIKey.isEmpty
+    if geminiEnabled, geminiAPIKey.isEmpty {
+      transcriptionFeatureLogger.info("Gemini structuring enabled but no API key set; pasting transcript unchanged")
+    }
+
     return .merge(
       .run { send in
         do {
+          var finalResult = modifiedResult
+          if shouldStructure {
+            do {
+              let spec = try await gemini.structurePrompt(
+                modifiedResult,
+                geminiAPIKey,
+                geminiModel,
+                geminiSystemPrompt
+              )
+              finalResult = GeminiPromptStructuring.assemble(spec: spec, transcript: modifiedResult)
+            } catch is CancellationError {
+              // Recording was cancelled/superseded — don't paste anything.
+              return
+            } catch {
+              transcriptionFeatureLogger.error("Gemini prompt structuring failed; pasting transcript unchanged. \(error.localizedDescription, privacy: .public)")
+              finalResult = modifiedResult
+            }
+          }
           try await finalizeRecordingAndStoreTranscript(
-            result: modifiedResult,
+            result: finalResult,
             duration: duration,
             sourceAppBundleID: sourceAppBundleID,
             sourceAppName: sourceAppName,

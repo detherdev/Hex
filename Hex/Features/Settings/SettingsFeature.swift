@@ -35,6 +35,14 @@ extension SharedReaderKey
 
 // MARK: - Settings Feature
 
+/// State of the "Test Connection" check in the AI Prompt Structuring settings.
+enum GeminiConnectionTestStatus: Equatable, Sendable {
+  case idle
+  case testing
+  case succeeded
+  case failed(String)
+}
+
 @Reducer
 struct SettingsFeature {
   @ObservableState
@@ -58,6 +66,11 @@ struct SettingsFeature {
     // Model Management
     var modelDownload = ModelDownloadFeature.State()
     var shouldFlashModelSection = false
+
+    // Gemini prompt structuring — the API key lives in the Keychain, not in
+    // HexSettings; this runtime copy backs the SecureField and is loaded on `.task`.
+    var geminiAPIKey: String = ""
+    var geminiTestStatus: GeminiConnectionTestStatus = .idle
 
   }
 
@@ -113,6 +126,15 @@ struct SettingsFeature {
     case updateWordRemapping(WordRemapping)
     case removeWordRemapping(UUID)
     case setRemappingScratchpadFocused(Bool)
+
+    // Gemini prompt structuring
+    case setGeminiPromptStructuringEnabled(Bool)
+    case setGeminiAPIKey(String)
+    case setGeminiModel(String)
+    case setGeminiSystemPrompt(String)
+    case resetGeminiSystemPrompt
+    case testGeminiConnection
+    case geminiConnectionTestResponded(Bool, String)
   }
 
   @Dependency(\.keyEventMonitor) var keyEventMonitor
@@ -120,6 +142,8 @@ struct SettingsFeature {
   @Dependency(\.recording) var recording
   @Dependency(\.soundEffects) var soundEffects
   @Dependency(\.transcriptPersistence) var transcriptPersistence
+  @Dependency(\.keychain) var keychain
+  @Dependency(\.gemini) var gemini
 
   private func deleteAudioEffect(for transcripts: [Transcript]) -> Effect<Action> {
     .run { [transcriptPersistence] _ in
@@ -231,6 +255,9 @@ struct SettingsFeature {
         return .none
 
       case .task:
+        // Load the Gemini API key from the Keychain into the runtime field.
+        state.geminiAPIKey = keychain.get(GeminiClient.apiKeyAccount) ?? ""
+
         if let url = Bundle.main.url(forResource: "languages", withExtension: "json"),
           let data = try? Data(contentsOf: url),
           let languages = try? JSONDecoder().decode([Language].self, from: data)
@@ -562,6 +589,60 @@ struct SettingsFeature {
 
       case let .setWordRemovalsEnabled(enabled):
         state.$hexSettings.withLock { $0.wordRemovalsEnabled = enabled }
+        return .none
+
+      // MARK: - Gemini prompt structuring
+
+      case let .setGeminiPromptStructuringEnabled(enabled):
+        state.$hexSettings.withLock { $0.geminiPromptStructuringEnabled = enabled }
+        return .none
+
+      case let .setGeminiAPIKey(key):
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.geminiAPIKey = trimmed
+        state.geminiTestStatus = .idle
+        return .run { [keychain] _ in
+          if trimmed.isEmpty {
+            keychain.delete(GeminiClient.apiKeyAccount)
+          } else {
+            keychain.set(GeminiClient.apiKeyAccount, trimmed)
+          }
+        }
+
+      case let .setGeminiModel(model):
+        state.$hexSettings.withLock { $0.geminiModel = model }
+        state.geminiTestStatus = .idle
+        return .none
+
+      case let .setGeminiSystemPrompt(prompt):
+        state.$hexSettings.withLock { $0.geminiSystemPrompt = prompt }
+        return .none
+
+      case .resetGeminiSystemPrompt:
+        state.$hexSettings.withLock { $0.geminiSystemPrompt = GeminiPromptStructuring.defaultSystemPrompt }
+        return .none
+
+      case .testGeminiConnection:
+        let apiKey = state.geminiAPIKey
+        guard !apiKey.isEmpty else {
+          state.geminiTestStatus = .failed("Enter an API key first.")
+          return .none
+        }
+        let model = state.hexSettings.geminiModel
+        let systemPrompt = state.hexSettings.geminiSystemPrompt
+        state.geminiTestStatus = .testing
+        return .run { [gemini] send in
+          do {
+            _ = try await gemini.structurePrompt("ping", apiKey, model, systemPrompt)
+            await send(.geminiConnectionTestResponded(true, "Connected"))
+          } catch {
+            await send(.geminiConnectionTestResponded(false, error.localizedDescription))
+          }
+        }
+        .cancellable(id: "geminiConnectionTest", cancelInFlight: true)
+
+      case let .geminiConnectionTestResponded(success, message):
+        state.geminiTestStatus = success ? .succeeded : .failed(message)
         return .none
 
       }

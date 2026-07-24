@@ -39,6 +39,39 @@ final class HexSettingsMigrationTests: XCTestCase {
 		XCTAssertTrue(HexSettings().superFastModeEnabled)
 	}
 
+	func testGeminiSettingsDefaults() {
+		let settings = HexSettings()
+		XCTAssertFalse(settings.geminiPromptStructuringEnabled)
+		XCTAssertEqual(settings.geminiModel, GeminiPromptStructuring.defaultModel)
+		XCTAssertEqual(settings.geminiSystemPrompt, GeminiPromptStructuring.defaultSystemPrompt)
+	}
+
+	func testDecodingLegacySettingsWithoutGeminiFieldsUsesDefaults() throws {
+		// An older settings blob that predates the Gemini feature must decode cleanly.
+		let payload = "{\"soundEffectsEnabled\":true}"
+		let data = try XCTUnwrap(payload.data(using: .utf8))
+		let decoded = try JSONDecoder().decode(HexSettings.self, from: data)
+
+		XCTAssertFalse(decoded.geminiPromptStructuringEnabled)
+		XCTAssertEqual(decoded.geminiModel, GeminiPromptStructuring.defaultModel)
+		XCTAssertEqual(decoded.geminiSystemPrompt, GeminiPromptStructuring.defaultSystemPrompt)
+	}
+
+	func testGeminiSettingsRoundTrip() throws {
+		let settings = HexSettings(
+			geminiPromptStructuringEnabled: true,
+			geminiModel: "gemini-3.5-flash-lite",
+			geminiSystemPrompt: "custom prompt"
+		)
+		let data = try JSONEncoder().encode(settings)
+		let decoded = try JSONDecoder().decode(HexSettings.self, from: data)
+
+		XCTAssertTrue(decoded.geminiPromptStructuringEnabled)
+		XCTAssertEqual(decoded.geminiModel, "gemini-3.5-flash-lite")
+		XCTAssertEqual(decoded.geminiSystemPrompt, "custom prompt")
+		XCTAssertEqual(decoded, settings)
+	}
+
 	func testInitNormalizesDoubleTapOnlyWhenLockDisabled() {
 		let settings = HexSettings(useDoubleTapOnly: true, doubleTapLockEnabled: false)
 
