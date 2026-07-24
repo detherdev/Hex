@@ -59,7 +59,7 @@ struct TranscriptionFeature {
     case discard  // Silent discard (too short/accidental)
 
     // Transcription result flow
-    case transcriptionResult(String, URL, TimeInterval)
+    case transcriptionResult(String, URL, TimeInterval, TimeInterval)
     case transcriptionError(Error, URL?)
     case structuringDidFinish
 
@@ -121,7 +121,7 @@ struct TranscriptionFeature {
       case .hotKeyPressed:
         // If we're transcribing, send a cancel first. Otherwise start recording immediately.
         // We'll decide later (on release) whether to keep or discard the recording.
-        return handleHotKeyPressed(isTranscribing: state.isTranscribing)
+        return handleHotKeyPressed(isTranscribing: state.isTranscribing || state.isStructuring)
 
       case .hotKeyReleased:
         // If we're currently recording, then stop. Otherwise, just cancel
@@ -138,8 +138,8 @@ struct TranscriptionFeature {
 
       // MARK: - Transcription Results
 
-      case let .transcriptionResult(result, audioURL, duration):
-        return handleTranscriptionResult(&state, result: result, audioURL: audioURL, duration: duration)
+      case let .transcriptionResult(result, audioURL, duration, transcriptionDuration):
+        return handleTranscriptionResult(&state, result: result, audioURL: audioURL, duration: duration, transcriptionDuration: transcriptionDuration)
 
       case let .transcriptionError(error, audioURL):
         return handleTranscriptionError(&state, error: error, audioURL: audioURL)
@@ -166,7 +166,7 @@ struct TranscriptionFeature {
 
       case .cancel:
         // Only cancel if we're in the middle of recording, transcribing, or post-processing
-        guard state.isRecording || state.isTranscribing else {
+        guard state.isRecording || state.isTranscribing || state.isStructuring else {
           return .none
         }
         return handleCancel(&state)
@@ -451,11 +451,13 @@ private extension TranscriptionFeature {
             chunkingStrategy: .vad,
           )
 
+          let transcribeStart = Date()
           let result = try await transcription.transcribe(capturedURL, model, decodeOptions) { _ in }
+          let transcriptionDuration = Date().timeIntervalSince(transcribeStart)
 
           transcriptionFeatureLogger.notice("Transcribed audio from \(capturedURL.lastPathComponent) to text length \(result.count)")
           audioURL = nil
-          await send(.transcriptionResult(result, capturedURL, duration))
+          await send(.transcriptionResult(result, capturedURL, duration, transcriptionDuration))
         } catch {
           transcriptionFeatureLogger.error("Transcription failed: \(error.localizedDescription)")
           await send(.transcriptionError(error, nil))
@@ -473,7 +475,8 @@ private extension TranscriptionFeature {
     _ state: inout State,
     result: String,
     audioURL: URL,
-    duration: TimeInterval
+    duration: TimeInterval,
+    transcriptionDuration: TimeInterval
   ) -> Effect<Action> {
     state.isTranscribing = false
     state.isPrewarming = false
@@ -557,7 +560,10 @@ private extension TranscriptionFeature {
     // dictation. (The on-screen transcript still shows what you actually said.)
     let geminiEnabled = state.hexSettings.geminiPromptStructuringEnabled
     let geminiModel = state.hexSettings.geminiModel
-    let geminiSystemPrompt = state.hexSettings.geminiSystemPrompt
+    let geminiProfile = state.hexSettings.activeGeminiProfile
+    let geminiSystemPrompt = geminiProfile?.prompt ?? GeminiPromptStructuring.defaultSystemPrompt
+    let geminiAppendTranscript = geminiProfile?.appendTranscript ?? true
+    let geminiTemperature = state.hexSettings.geminiTemperature
     let geminiAPIKey = geminiEnabled ? (keychain.get(GeminiClient.apiKeyAccount) ?? "") : ""
     let shouldStructure = geminiEnabled && !geminiAPIKey.isEmpty
     if geminiEnabled, geminiAPIKey.isEmpty {
@@ -570,15 +576,23 @@ private extension TranscriptionFeature {
       .run { send in
         do {
           var finalResult = modifiedResult
+          var geminiDuration: TimeInterval? = nil
           if shouldStructure {
+            let geminiStart = Date()
             do {
               let spec = try await gemini.structurePrompt(
                 modifiedResult,
                 geminiAPIKey,
                 geminiModel,
-                geminiSystemPrompt
+                geminiSystemPrompt,
+                geminiTemperature
               )
-              finalResult = GeminiPromptStructuring.assemble(spec: spec, transcript: modifiedResult)
+              geminiDuration = Date().timeIntervalSince(geminiStart)
+              // Coding-style profiles append the verbatim transcript; others (email, notes,
+              // cleanup) paste only the rewritten text.
+              finalResult = geminiAppendTranscript
+                ? GeminiPromptStructuring.assemble(spec: spec, transcript: modifiedResult)
+                : (spec.isEmpty ? modifiedResult : spec)
             } catch is CancellationError {
               // Recording was cancelled/superseded — don't paste anything.
               return
@@ -595,7 +609,9 @@ private extension TranscriptionFeature {
             sourceAppBundleID: sourceAppBundleID,
             sourceAppName: sourceAppName,
             audioURL: audioURL,
-            transcriptionHistory: transcriptionHistory
+            transcriptionHistory: transcriptionHistory,
+            transcriptionDuration: transcriptionDuration,
+            geminiDuration: geminiDuration
           )
         } catch {
           await send(.transcriptionError(error, audioURL))
@@ -637,7 +653,9 @@ private extension TranscriptionFeature {
     sourceAppBundleID: String?,
     sourceAppName: String?,
     audioURL: URL,
-    transcriptionHistory: Shared<TranscriptionHistory>
+    transcriptionHistory: Shared<TranscriptionHistory>,
+    transcriptionDuration: TimeInterval?,
+    geminiDuration: TimeInterval?
   ) async throws {
     @Shared(.hexSettings) var hexSettings: HexSettings
 
@@ -647,7 +665,9 @@ private extension TranscriptionFeature {
         audioURL,
         duration,
         sourceAppBundleID,
-        sourceAppName
+        sourceAppName,
+        transcriptionDuration,
+        geminiDuration
       )
 
       transcriptionHistory.withLock { history in
@@ -757,7 +777,8 @@ struct TranscriptionView: View {
     // Transcribed text is pasted into the focused app; it is no longer previewed here.
     TranscriptionIndicatorView(
       status: status,
-      meter: store.meter
+      meter: store.meter,
+      recordingStartTime: store.recordingStartTime
     )
     .task {
       await store.send(.task).finish()

@@ -8,7 +8,11 @@ public struct Transcript: Codable, Equatable, Identifiable, Sendable {
     public var duration: TimeInterval
     public var sourceAppBundleID: String?
     public var sourceAppName: String?
-    
+    /// How long the local speech-to-text step took (nil for older entries).
+    public var transcriptionDuration: TimeInterval?
+    /// How long the Gemini rewrite took, if prompt structuring was on (nil otherwise).
+    public var geminiDuration: TimeInterval?
+
     public init(
         id: UUID = UUID(),
         timestamp: Date,
@@ -16,7 +20,9 @@ public struct Transcript: Codable, Equatable, Identifiable, Sendable {
         audioPath: URL,
         duration: TimeInterval,
         sourceAppBundleID: String? = nil,
-        sourceAppName: String? = nil
+        sourceAppName: String? = nil,
+        transcriptionDuration: TimeInterval? = nil,
+        geminiDuration: TimeInterval? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -25,6 +31,8 @@ public struct Transcript: Codable, Equatable, Identifiable, Sendable {
         self.duration = duration
         self.sourceAppBundleID = sourceAppBundleID
         self.sourceAppName = sourceAppName
+        self.transcriptionDuration = transcriptionDuration
+        self.geminiDuration = geminiDuration
     }
 }
 

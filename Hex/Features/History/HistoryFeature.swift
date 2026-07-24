@@ -255,6 +255,16 @@ struct TranscriptView: View {
 					Text(transcript.timestamp.formatted(date: .omitted, time: .shortened))
 					Text("•")
 					Text(String(format: "%.1fs", transcript.duration))
+						if let stt = transcript.transcriptionDuration {
+							Text("•")
+							Image(systemName: "waveform")
+							Text(String(format: "%.2fs", stt))
+						}
+						if let gemini = transcript.geminiDuration {
+							Text("•")
+							Image(systemName: "sparkles")
+							Text(String(format: "%.2fs", gemini))
+						}
 				}
 				.font(.subheadline)
 				.foregroundStyle(.secondary)

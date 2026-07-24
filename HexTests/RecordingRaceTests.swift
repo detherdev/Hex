@@ -193,7 +193,7 @@ struct RecordingRaceTests {
       TranscriptionFeature()
     }
 
-    await store.send(.transcriptionResult("", audioURL, 1.25))
+    await store.send(.transcriptionResult("", audioURL, 1.25, 0))
     await store.finish()
 
     #expect(!FileManager.default.fileExists(atPath: audioURL.path))
@@ -208,7 +208,7 @@ struct RecordingRaceTests {
     let store = TestStore(initialState: Self.makeState()) {
       TranscriptionFeature()
     } withDependencies: {
-      $0.transcriptPersistence.save = { text, audioURL, duration, sourceAppBundleID, sourceAppName in
+      $0.transcriptPersistence.save = { text, audioURL, duration, sourceAppBundleID, sourceAppName, _, _ in
         await probe.record(duration: duration)
         return Transcript(
           timestamp: Date(timeIntervalSince1970: 1_234),
@@ -223,7 +223,7 @@ struct RecordingRaceTests {
       $0.soundEffects.play = { _ in }
     }
 
-    await store.send(.transcriptionResult("hello", audioURL, duration))
+    await store.send(.transcriptionResult("hello", audioURL, duration, 0.5))
     await store.finish()
 
     let storedDuration = await probe.duration

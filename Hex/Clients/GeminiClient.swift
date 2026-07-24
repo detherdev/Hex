@@ -17,14 +17,15 @@ private let geminiLogger = HexLog.gemini
 
 @DependencyClient
 struct GeminiClient {
-	/// Rewrites `transcript` into a structured spec using `model` at temperature 0.
+	/// Rewrites `transcript` into a structured spec using `model` at the given temperature.
 	/// Throws on cancellation, network/HTTP failures, safety blocks, or an empty
 	/// response so the caller can fall back to pasting the raw transcript.
 	var structurePrompt: @Sendable (
 		_ transcript: String,
 		_ apiKey: String,
 		_ model: String,
-		_ systemPrompt: String
+		_ systemPrompt: String,
+		_ temperature: Double
 	) async throws -> String
 }
 
@@ -54,7 +55,7 @@ enum GeminiClientError: LocalizedError {
 extension GeminiClient: DependencyKey {
 	static var liveValue: Self {
 		.init(
-			structurePrompt: { transcript, apiKey, model, systemPrompt in
+			structurePrompt: { transcript, apiKey, model, systemPrompt, temperature in
 				let modelID = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 					? GeminiPromptStructuring.defaultModel
 					: model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,7 +73,7 @@ extension GeminiClient: DependencyKey {
 				// Send the key via header rather than a query param to keep it out of URLs/logs.
 				request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 				request.httpBody = try JSONEncoder().encode(
-					GeminiPromptStructuring.makeRequest(systemPrompt: systemPrompt, transcript: transcript)
+					GeminiPromptStructuring.makeRequest(systemPrompt: systemPrompt, transcript: transcript, temperature: temperature)
 				)
 
 				geminiLogger.info("Structuring transcript via Gemini model \(modelID, privacy: .public)")

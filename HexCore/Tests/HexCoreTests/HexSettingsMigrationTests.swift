@@ -74,6 +74,27 @@ final class HexSettingsMigrationTests: XCTestCase {
 		XCTAssertEqual(decoded, settings)
 	}
 
+	func testLegacyCustomPromptMigratesIntoCodingProfile() throws {
+		// A pre-profiles record: a custom single prompt, no profiles, no migration flag.
+		let payload = "{\"geminiSystemPrompt\":\"MY CUSTOM PROMPT\"}"
+		let data = try XCTUnwrap(payload.data(using: .utf8))
+		let decoded = try JSONDecoder().decode(HexSettings.self, from: data)
+
+		let coding = decoded.geminiProfiles.first { $0.id == GeminiPromptStructuring.codingProfileID }
+		XCTAssertEqual(coding?.prompt, "MY CUSTOM PROMPT", "Legacy custom prompt should migrate into the Coding profile")
+		XCTAssertEqual(decoded.activeGeminiProfile?.prompt, "MY CUSTOM PROMPT")
+		XCTAssertTrue(decoded.hasMigratedGeminiProfiles)
+	}
+
+	func testDefaultRecordDoesNotAlterCodingProfile() throws {
+		// A fresh install must keep the Coding template unchanged and mark migration done.
+		let decoded = HexSettings()
+		let coding = decoded.geminiProfiles.first { $0.id == GeminiPromptStructuring.codingProfileID }
+		XCTAssertEqual(coding?.prompt, GeminiPromptStructuring.defaultSystemPrompt)
+		XCTAssertTrue(decoded.hasMigratedGeminiProfiles)
+		XCTAssertEqual(decoded.selectedGeminiProfileID, GeminiPromptStructuring.codingProfileID)
+	}
+
 	func testInitNormalizesDoubleTapOnlyWhenLockDisabled() {
 		let settings = HexSettings(useDoubleTapOnly: true, doubleTapLockEnabled: false)
 

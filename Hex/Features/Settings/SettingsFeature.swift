@@ -131,8 +131,14 @@ struct SettingsFeature {
     case setGeminiPromptStructuringEnabled(Bool)
     case setGeminiAPIKey(String)
     case setGeminiModel(String)
-    case setGeminiSystemPrompt(String)
-    case resetGeminiSystemPrompt
+    case setGeminiTemperature(Double)
+    case selectGeminiProfile(UUID)
+    case setGeminiProfilePrompt(String)
+    case setGeminiProfileName(String)
+    case setGeminiProfileAppendTranscript(Bool)
+    case addGeminiProfile
+    case deleteGeminiProfile(UUID)
+    case resetGeminiProfilePrompt
     case testGeminiConnection
     case geminiConnectionTestResponded(Bool, String)
 
@@ -626,12 +632,69 @@ struct SettingsFeature {
         state.geminiTestStatus = .idle
         return .none
 
-      case let .setGeminiSystemPrompt(prompt):
-        state.$hexSettings.withLock { $0.geminiSystemPrompt = prompt }
+      case let .setGeminiTemperature(value):
+        let clamped = min(2, max(0, value))
+        state.$hexSettings.withLock { $0.geminiTemperature = clamped }
+        state.geminiTestStatus = .idle
         return .none
 
-      case .resetGeminiSystemPrompt:
-        state.$hexSettings.withLock { $0.geminiSystemPrompt = GeminiPromptStructuring.defaultSystemPrompt }
+      case let .selectGeminiProfile(id):
+        state.$hexSettings.withLock { $0.selectedGeminiProfileID = id }
+        return .none
+
+      case let .setGeminiProfilePrompt(prompt):
+        state.$hexSettings.withLock { settings in
+          if let id = settings.selectedGeminiProfileID,
+             let idx = settings.geminiProfiles.firstIndex(where: { $0.id == id }) {
+            settings.geminiProfiles[idx].prompt = prompt
+          }
+        }
+        return .none
+
+      case let .setGeminiProfileName(name):
+        state.$hexSettings.withLock { settings in
+          if let id = settings.selectedGeminiProfileID,
+             let idx = settings.geminiProfiles.firstIndex(where: { $0.id == id }) {
+            settings.geminiProfiles[idx].name = name
+          }
+        }
+        return .none
+
+      case let .setGeminiProfileAppendTranscript(value):
+        state.$hexSettings.withLock { settings in
+          if let id = settings.selectedGeminiProfileID,
+             let idx = settings.geminiProfiles.firstIndex(where: { $0.id == id }) {
+            settings.geminiProfiles[idx].appendTranscript = value
+          }
+        }
+        return .none
+
+      case .addGeminiProfile:
+        let newProfile = GeminiPromptProfile(id: UUID(), name: "New Profile", prompt: "", appendTranscript: false)
+        state.$hexSettings.withLock { settings in
+          settings.geminiProfiles.append(newProfile)
+          settings.selectedGeminiProfileID = newProfile.id
+        }
+        return .none
+
+      case let .deleteGeminiProfile(id):
+        state.$hexSettings.withLock { settings in
+          guard settings.geminiProfiles.count > 1 else { return }
+          settings.geminiProfiles.removeAll { $0.id == id }
+          if settings.selectedGeminiProfileID == id {
+            settings.selectedGeminiProfileID = settings.geminiProfiles.first?.id
+          }
+        }
+        return .none
+
+      case .resetGeminiProfilePrompt:
+        state.$hexSettings.withLock { settings in
+          if let id = settings.selectedGeminiProfileID,
+             let template = GeminiPromptStructuring.templatePrompt(for: id),
+             let idx = settings.geminiProfiles.firstIndex(where: { $0.id == id }) {
+            settings.geminiProfiles[idx].prompt = template
+          }
+        }
         return .none
 
       case .testGeminiConnection:
@@ -641,11 +704,12 @@ struct SettingsFeature {
           return .none
         }
         let model = state.hexSettings.geminiModel
-        let systemPrompt = state.hexSettings.geminiSystemPrompt
+        let systemPrompt = state.hexSettings.activeGeminiProfile?.prompt ?? GeminiPromptStructuring.defaultSystemPrompt
+        let temperature = state.hexSettings.geminiTemperature
         state.geminiTestStatus = .testing
         return .run { [gemini] send in
           do {
-            _ = try await gemini.structurePrompt("ping", apiKey, model, systemPrompt)
+            _ = try await gemini.structurePrompt("ping", apiKey, model, systemPrompt, temperature)
             await send(.geminiConnectionTestResponded(true, "Connected"))
           } catch {
             await send(.geminiConnectionTestResponded(false, error.localizedDescription))

@@ -54,6 +54,38 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var geminiSystemPrompt: String
 	public var lowercaseTranscripts: Bool
 	public var removePunctuation: Bool
+	public var geminiProfiles: [GeminiPromptProfile]
+	public var selectedGeminiProfileID: UUID?
+	public var geminiTemperature: Double
+	public var hasMigratedGeminiProfiles: Bool
+
+	/// The currently selected rewrite profile (falls back to the first profile).
+	public var activeGeminiProfile: GeminiPromptProfile? {
+		if let id = selectedGeminiProfileID, let match = geminiProfiles.first(where: { $0.id == id }) {
+			return match
+		}
+		return geminiProfiles.first
+	}
+
+	private mutating func normalizeGeminiProfiles() {
+		if geminiProfiles.isEmpty {
+			geminiProfiles = GeminiPromptStructuring.defaultProfiles
+		}
+		// One-time migration: fold a legacy single custom prompt into the Coding profile.
+		if !hasMigratedGeminiProfiles {
+			if geminiSystemPrompt != GeminiPromptStructuring.defaultSystemPrompt,
+			   let idx = geminiProfiles.firstIndex(where: { $0.id == GeminiPromptStructuring.codingProfileID }) {
+				geminiProfiles[idx].prompt = geminiSystemPrompt
+			}
+			hasMigratedGeminiProfiles = true
+		}
+		// Ensure a valid selection.
+		if selectedGeminiProfileID == nil || !geminiProfiles.contains(where: { $0.id == selectedGeminiProfileID }) {
+			selectedGeminiProfileID = geminiProfiles.first?.id
+		}
+		// Clamp temperature to Gemini's valid range.
+		geminiTemperature = min(2, max(0, geminiTemperature))
+	}
 
 	private mutating func normalizeDoubleTapSettings() {
 		if !doubleTapLockEnabled {
@@ -91,7 +123,11 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		geminiModel: String = GeminiPromptStructuring.defaultModel,
 		geminiSystemPrompt: String = GeminiPromptStructuring.defaultSystemPrompt,
 		lowercaseTranscripts: Bool = false,
-		removePunctuation: Bool = false
+		removePunctuation: Bool = false,
+		geminiProfiles: [GeminiPromptProfile] = GeminiPromptStructuring.defaultProfiles,
+		selectedGeminiProfileID: UUID? = GeminiPromptStructuring.codingProfileID,
+		geminiTemperature: Double = 0,
+		hasMigratedGeminiProfiles: Bool = false
 	) {
 		self.soundEffectsEnabled = soundEffectsEnabled
 		self.soundEffectsVolume = soundEffectsVolume
@@ -123,7 +159,12 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.geminiSystemPrompt = geminiSystemPrompt
 		self.lowercaseTranscripts = lowercaseTranscripts
 		self.removePunctuation = removePunctuation
+		self.geminiProfiles = geminiProfiles
+		self.selectedGeminiProfileID = selectedGeminiProfileID
+		self.geminiTemperature = geminiTemperature
+		self.hasMigratedGeminiProfiles = hasMigratedGeminiProfiles
 		normalizeDoubleTapSettings()
+		normalizeGeminiProfiles()
 	}
 
 	public init(from decoder: Decoder) throws {
@@ -133,6 +174,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 			try field.decode(into: &self, from: container)
 		}
 		normalizeDoubleTapSettings()
+		normalizeGeminiProfiles()
 	}
 
 	public func encode(to encoder: Encoder) throws {
@@ -177,6 +219,10 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case geminiSystemPrompt
 	case lowercaseTranscripts
 	case removePunctuation
+	case geminiProfiles
+	case selectedGeminiProfileID
+	case geminiTemperature
+	case hasMigratedGeminiProfiles
 }
 
 private struct SettingsField<Value: Codable & Sendable> {
@@ -315,6 +361,20 @@ private enum HexSettingsSchema {
 		SettingsField(.geminiModel, keyPath: \.geminiModel, default: defaults.geminiModel).eraseToAny(),
 		SettingsField(.geminiSystemPrompt, keyPath: \.geminiSystemPrompt, default: defaults.geminiSystemPrompt).eraseToAny(),
 		SettingsField(.lowercaseTranscripts, keyPath: \.lowercaseTranscripts, default: defaults.lowercaseTranscripts).eraseToAny(),
-		SettingsField(.removePunctuation, keyPath: \.removePunctuation, default: defaults.removePunctuation).eraseToAny()
+		SettingsField(.removePunctuation, keyPath: \.removePunctuation, default: defaults.removePunctuation).eraseToAny(),
+		SettingsField(.geminiProfiles, keyPath: \.geminiProfiles, default: defaults.geminiProfiles).eraseToAny(),
+		SettingsField(
+			.selectedGeminiProfileID,
+			keyPath: \.selectedGeminiProfileID,
+			default: defaults.selectedGeminiProfileID,
+			encode: { container, key, value in
+				try container.encodeIfPresent(value, forKey: key)
+			}
+		).eraseToAny(),
+		SettingsField(.geminiTemperature, keyPath: \.geminiTemperature, default: defaults.geminiTemperature).eraseToAny(),
+		// NOTE: decode default MUST be a literal `false` (not `defaults.hasMigratedGeminiProfiles`,
+		// which is forced to `true` by normalizeGeminiProfiles in the defaults instance). A legacy
+		// record without this key must decode as `false` so the one-time migration fires.
+		SettingsField(.hasMigratedGeminiProfiles, keyPath: \.hasMigratedGeminiProfiles, default: false).eraseToAny()
 	]
 }
