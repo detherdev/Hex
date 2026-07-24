@@ -22,6 +22,8 @@ struct TranscriptionFeature {
     var isRecording: Bool = false
     var isTranscribing: Bool = false
     var isPrewarming: Bool = false
+    /// True while the finished transcript is being sent to / processed by Gemini.
+    var isStructuring: Bool = false
     var error: String?
     var recordingStartTime: Date?
     var meter: Meter = .init(averagePower: 0, peakPower: 0)
@@ -59,6 +61,7 @@ struct TranscriptionFeature {
     // Transcription result flow
     case transcriptionResult(String, URL, TimeInterval)
     case transcriptionError(Error, URL?)
+    case structuringDidFinish
 
     // Model availability
     case modelMissing
@@ -140,6 +143,10 @@ struct TranscriptionFeature {
 
       case let .transcriptionError(error, audioURL):
         return handleTranscriptionError(&state, error: error, audioURL: audioURL)
+
+      case .structuringDidFinish:
+        state.isStructuring = false
+        return .none
 
       case .modelMissing:
         return .none
@@ -556,6 +563,8 @@ private extension TranscriptionFeature {
     if geminiEnabled, geminiAPIKey.isEmpty {
       transcriptionFeatureLogger.info("Gemini structuring enabled but no API key set; pasting transcript unchanged")
     }
+    // Keep the notch visible with a "processing" animation while Gemini works.
+    state.isStructuring = shouldStructure
 
     return .merge(
       .run { send in
@@ -577,6 +586,8 @@ private extension TranscriptionFeature {
               transcriptionFeatureLogger.error("Gemini prompt structuring failed; pasting transcript unchanged. \(error.localizedDescription, privacy: .public)")
               finalResult = modifiedResult
             }
+            // Hide the processing animation just before the paste.
+            await send(.structuringDidFinish)
           }
           try await finalizeRecordingAndStoreTranscript(
             result: finalResult,
@@ -609,6 +620,7 @@ private extension TranscriptionFeature {
   ) -> Effect<Action> {
     state.isTranscribing = false
     state.isPrewarming = false
+    state.isStructuring = false
     state.error = error.localizedDescription
     
     if let audioURL {
@@ -668,6 +680,7 @@ private extension TranscriptionFeature {
     state.isTranscribing = false
     state.isRecording = false
     state.isPrewarming = false
+    state.isStructuring = false
     state.transcript = ""
     state.confirmedText = ""
     state.hypothesisText = ""
@@ -697,6 +710,7 @@ private extension TranscriptionFeature {
   func handleDiscard(_ state: inout State) -> Effect<Action> {
     state.isRecording = false
     state.isPrewarming = false
+    state.isStructuring = false
     state.transcript = ""
     state.confirmedText = ""
     state.hypothesisText = ""
@@ -725,7 +739,9 @@ struct TranscriptionView: View {
   @ObserveInjection var inject
 
   var status: TranscriptionIndicatorView.Status {
-    if store.isTranscribing {
+    if store.isStructuring {
+      return .structuring
+    } else if store.isTranscribing {
       return .transcribing
     } else if store.isRecording {
       return .recording

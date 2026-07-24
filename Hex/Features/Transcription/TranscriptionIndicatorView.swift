@@ -39,6 +39,7 @@ struct TranscriptionIndicatorView: View {
     case optionKeyPressed
     case recording
     case transcribing
+    case structuring
     case prewarming
   }
 
@@ -55,8 +56,17 @@ struct TranscriptionIndicatorView: View {
 
   private var isActive: Bool {
     switch status {
-    case .recording, .transcribing, .prewarming: return true
+    case .recording, .transcribing, .structuring, .prewarming: return true
     case .hidden, .optionKeyPressed: return false
+    }
+  }
+
+  /// Post-recording states with no live audio — show an indeterminate "working" animation
+  /// (transcribing the audio, then sending it to Gemini) instead of the mic-driven waveform.
+  private var isProcessing: Bool {
+    switch status {
+    case .transcribing, .structuring, .prewarming: return true
+    case .recording, .hidden, .optionKeyPressed: return false
     }
   }
 
@@ -77,9 +87,15 @@ struct TranscriptionIndicatorView: View {
         .frame(width: barWidth, height: topInset + barExtension)
 
       if isActive {
-        ScrollingWaveform(level: waveLevel, color: waveColor)
-          .frame(width: barWidth * 0.75, height: barExtension - 6)
-          .padding(.top, topInset + 3)
+        Group {
+          if isProcessing {
+            ProcessingWaveform(color: waveColor)
+          } else {
+            ScrollingWaveform(level: waveLevel, color: waveColor)
+          }
+        }
+        .frame(width: barWidth * 0.7, height: barExtension - 6)
+        .padding(.top, topInset + 3)
       }
     }
     .frame(width: barWidth, height: topInset + barExtension)
@@ -95,7 +111,7 @@ struct TranscriptionIndicatorView: View {
 struct ScrollingWaveform: View {
   var level: Double
   var color: Color
-  var barCount: Int = 30
+  var barCount: Int = 36
 
   @State private var samples: [Double] = []
   @State private var timer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
@@ -103,7 +119,7 @@ struct ScrollingWaveform: View {
   var body: some View {
     GeometryReader { geo in
       let slot = geo.size.width / CGFloat(barCount)
-      let bar = max(1.5, slot * 0.5)
+      let bar = max(1, slot * 0.34)
       HStack(spacing: max(1, slot - bar)) {
         ForEach(0 ..< barCount, id: \.self) { index in
           let value = index < samples.count ? samples[index] : 0
@@ -125,10 +141,39 @@ struct ScrollingWaveform: View {
   }
 }
 
+/// An indeterminate "processing" waveform: thin bars ripple in a smooth traveling wave while the
+/// audio is being transcribed and the transcript is sent to Gemini (no live mic input in these
+/// phases), so the notch keeps showing activity right up until the text is pasted.
+struct ProcessingWaveform: View {
+  var color: Color
+  var barCount: Int = 36
+
+  var body: some View {
+    TimelineView(.animation) { timeline in
+      let t = timeline.date.timeIntervalSinceReferenceDate
+      GeometryReader { geo in
+        let slot = geo.size.width / CGFloat(barCount)
+        let bar = max(1, slot * 0.34)
+        HStack(spacing: max(1, slot - bar)) {
+          ForEach(0 ..< barCount, id: \.self) { index in
+            // Traveling sine wave: each bar is a little behind its left neighbor.
+            let phase = t * 3.2 - Double(index) * 0.38
+            let value = 0.14 + 0.42 * (0.5 + 0.5 * sin(phase))
+            Capsule()
+              .fill(color)
+              .frame(width: bar, height: max(1.5, CGFloat(value) * geo.size.height))
+          }
+        }
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
+      }
+    }
+  }
+}
+
 #Preview("xWhisper") {
   VStack(spacing: 40) {
     TranscriptionIndicatorView(status: .recording, meter: .init(averagePower: 0.5, peakPower: 0.6))
-    TranscriptionIndicatorView(status: .recording, meter: .init(averagePower: 0.1, peakPower: 0.15))
+    TranscriptionIndicatorView(status: .structuring, meter: .init(averagePower: 0, peakPower: 0))
     TranscriptionIndicatorView(status: .hidden, meter: .init(averagePower: 0, peakPower: 0))
   }
   .frame(width: 700, height: 400)
