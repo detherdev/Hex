@@ -1,26 +1,52 @@
-# Hex – Dev Notes for Agents
+# xWhisper – Dev Notes for Agents
 
-This file provides guidance for coding agents working in this repo.
+This file provides guidance for coding agents working in this repo. `AGENTS.md` is a symlink to
+this file, so edit it once here.
 
 ## Project Overview
 
-Hex is a macOS menu bar application for on‑device voice‑to‑text. It supports Whisper (Core ML via WhisperKit) and Parakeet TDT v3 (Core ML via FluidAudio). Users activate transcription with hotkeys; text can be auto‑pasted into the active app.
+xWhisper is a macOS application for on‑device voice‑to‑text, forked from
+[kitlangton/Hex](https://github.com/kitlangton/Hex). Users activate transcription with hotkeys;
+text can be auto‑pasted into the active app.
+
+It supports three model families:
+
+- **Parakeet TDT** (Core ML via FluidAudio) — default, batch decode of the finished recording
+- **Whisper** (Core ML via WhisperKit) — batch decode
+- **Nemotron streaming** (Core ML via FluidAudio) — decodes *while* the user speaks and drives the
+  live transcript in the notch; its finalized text is what gets pasted
+
+Fork‑specific behavior beyond upstream Hex: notch‑attached indicator with a recording timer and a
+waveform/live‑text toggle, optional Gemini prompt structuring, paste transforms
+(lowercase / strip punctuation), and per‑entry latency in history. The Xcode target and scheme are
+still `Hex`; only the product name is `xWhisper` (bundle id `com.detherdev.Hex`).
 
 ## Build & Development Commands
 
+The repo is developed against an Xcode beta, and `xcode-select` may point at CommandLineTools —
+always set `DEVELOPER_DIR` explicitly. The skip flags are required (swift-syntax macros).
+
 ```bash
 # Build the app
-xcodebuild -scheme Hex -configuration Release
+DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+xcodebuild build -scheme Hex -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' \
+  -skipPackagePluginValidation -skipMacroValidation \
+  CODE_SIGNING_ALLOWED=NO
 
-# Run tests (must be run from HexCore directory for unit tests)
-cd HexCore && swift test
+# Run unit tests (from the HexCore package)
+cd HexCore && xcrun swift test
 
-# Or run all tests via Xcode
-xcodebuild test -scheme Hex
+# Package a signed drag-to-Applications DMG (Release)
+DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer ./scripts/make-dmg.sh
 
 # Open in Xcode (recommended for development)
 open Hex.xcodeproj
 ```
+
+> Under current Xcode betas the **swift-testing runner segfaults (signal 11)** while the XCTest
+> suites pass. This is pre-existing and unrelated to app code — use
+> `xcrun swift test --filter <SuiteName>` to get real results.
 
 ## Architecture
 
@@ -33,14 +59,21 @@ The app uses **The Composable Architecture (TCA)** for state management. Key arc
 - `HistoryFeature`: Transcription history management
 
 ### Dependency Clients
-- `TranscriptionClient`: WhisperKit integration for ML transcription
-- `RecordingClient`: AVAudioRecorder wrapper for audio capture
+- `TranscriptionClient`: routes a model name to WhisperKit, `ParakeetClient`, or `NemotronClient`
+- `ParakeetClient`: FluidAudio batch ASR (Parakeet TDT v2/v3)
+- `NemotronClient`: FluidAudio streaming ASR, wrapping both `StreamingNemotronAsrManager` (English)
+  and `StreamingNemotronMultilingualAsrManager` (3.5) behind one interface
+- `RecordingClient`: audio capture; also publishes live 16 kHz mono buffers for streaming models
+- `GeminiClient`: optional prompt structuring of the finished transcript
 - `PasteboardClient`: Clipboard operations
 - `KeyEventMonitorClient`: Global hotkey monitoring via Sauce framework
 
 ### Key Dependencies
 - **WhisperKit**: Core ML transcription (tracking main branch)
-- **FluidAudio (Parakeet)**: Core ML ASR (multilingual) default model
+- **FluidAudio (Parakeet + Nemotron)**: Core ML ASR. **Pinned by revision**, not branch or tag —
+  Nemotron streaming and the multilingual tokenizer repair are newer than the latest tag. Bumping
+  it has broken `ParakeetClient` before (`AsrManager.initialize(models:)` removed in favor of
+  `init(config:models:)`; `transcribe(url)` now needs `decoderState: inout TdtDecoderState`).
 - **Sauce**: Keyboard event monitoring
 - **Sparkle**: Auto-updates (feed: https://hex-updates.s3.amazonaws.com/appcast.xml)
 - **Swift Composable Architecture**: State management
@@ -54,7 +87,7 @@ The app uses **The Composable Architecture (TCA)** for state management. Key arc
    - Mouse clicks and extra modifiers are discarded within threshold, ignored after
    - Only ESC cancels recordings after the threshold
 
-2. **Model Management**: Models are managed by `ModelDownloadFeature`. Curated defaults live in `Hex/Resources/Data/models.json`. The Settings UI shows a compact opinionated list (Parakeet + three Whisper sizes). No dropdowns.
+2. **Model Management**: Models are managed by `ModelDownloadFeature`. Curated defaults live in `Hex/Resources/Data/models.json`. The Settings UI shows a compact opinionated list (Parakeet + Nemotron featured, Whisper behind "Show more"). No dropdowns.
 
 3. **Sound Effects**: Audio feedback is provided via `SoundEffect.swift` using files in `Resources/Audio/`
 
@@ -64,35 +97,74 @@ The app uses **The Composable Architecture (TCA)** for state management. Key arc
 
 6. **Logging**: All diagnostics should use the unified logging helper `HexLog` (`HexCore/Sources/HexCore/Logging.swift`). Pick an existing category (e.g., `.transcription`, `.recording`, `.settings`) or add a new case so Console predicates stay consistent. Avoid `print` and prefer privacy annotations (`, privacy: .private`) for anything potentially sensitive like transcript text or file paths.
 
-## Models (2025‑11)
+## Models (2026‑07)
+
+Curated list lives in `Hex/Resources/Data/models.json`; identifiers are defined by
+`ParakeetModel` / `NemotronModel` in HexCore and by WhisperKit variant names.
 
 - Default: Parakeet TDT v3 (multilingual) via FluidAudio
-- Additional curated: Whisper Small (Tiny), Whisper Medium (Base), Whisper Large v3
+- Parakeet TDT v2 (English)
+- **Nemotron Streaming EN 0.6B** (`nemotron-streaming-en-0.6b`, ~630MB, English)
+- **Nemotron 3.5 Streaming** (`nemotron-3.5-streaming-multilingual-0.6b`, ~660MB, ~40 locales)
+- Whisper Tiny / Base / Large v3 Turbo / Large v3
 - Note: Distil‑Whisper is English‑only and not shown by default
+
+**`internalName` strings are persisted in `HexSettings.selectedModel`** — changing one silently
+deselects a user's model on upgrade. Display names are UI-only and safe to change.
+
+### Streaming models (Nemotron)
+
+Unlike Parakeet/Whisper, these consume audio *during* the recording:
+
+- `SuperFastCaptureController` already converts its tap to **16 kHz mono** — exactly Nemotron's
+  input format — so buffers go to a per-session `AsyncStream<AVAudioPCMBuffer>` sink. Do **not**
+  open a second capture engine for streaming ASR; that cost is why an earlier WhisperKit live
+  preview was abandoned.
+- The sink is attached in `RecordingClient.startRecording()` (so no opening audio is lost
+  regardless of effect ordering) and finished on stop (so the consumer drains before finalizing
+  instead of racing the last chunk).
+- The **1120 ms chunk tier** is used for both variants: 560 ms degrades punctuation over long
+  sessions ([FluidAudio#687](https://github.com/FluidInference/FluidAudio/issues/687)), larger
+  tiers add visible latency.
+- `StreamingNemotronAsrManager.process()` returns `""` — partial text arrives only via
+  `setPartialCallback`.
+- The multilingual repo ships a `latin/` (pruned vocab) and a `multilingual/` (full vocab) build.
+  We always fetch the full-vocab build (`languageCode: "auto"`) so one download covers every
+  locale, then apply the user's language via `setLanguage()` prompt conditioning.
+- The `AVAudioRecorder` fallback backend publishes no buffers, so `NemotronClient.transcribeFile()`
+  replays the finished recording through the same pipeline — a Nemotron selection must never paste
+  nothing.
 
 ### Storage Locations
 
 - WhisperKit models
   - `~/Library/Application Support/com.kitlangton.Hex/models/argmaxinc/whisperkit-coreml/<model>`
-- Parakeet (FluidAudio)
-  - We set `XDG_CACHE_HOME` on launch so Parakeet caches under the app container:
-  - `~/Library/Containers/com.kitlangton.Hex/Data/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3-coreml`
-  - Legacy `~/.cache/fluidaudio/Models/…` is not visible to the sandbox; re‑download or import.
+- Parakeet / Nemotron (FluidAudio) — under the app container's Application Support:
+  - `…/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3-coreml`
+  - `…/Application Support/FluidAudio/Models/nemotron-streaming/1120ms`
+  - `…/Application Support/FluidAudio/Models/nemotron-multilingual/multilingual/1120ms`
+  - We set `XDG_CACHE_HOME` on launch so these stay inside the container. Legacy
+    `~/.cache/fluidaudio/Models/…` is not visible to the sandbox; re‑download or import.
+  - Release and Debug use different bundle ids, so each has its **own** model cache.
 
 ### Progress + Availability
 
 - WhisperKit: native progress
 - Parakeet: best‑effort progress by polling the model directory size during download
+- Nemotron: FluidAudio's `DownloadUtils.ProgressHandler`, mapped onto 0–95% with the tail reserved
+  for load; availability is a `metadata.json` check in the variant directory
 - Availability detection scans both `Application Support/FluidAudio/Models` and our app cache path
 
 ## Building & Running
 
-- macOS 14+, Xcode 15+
+- macOS 14+, Xcode 16+, **Apple Silicon only** (the int8 Nemotron encoder is ANE-targeted and
+  `StreamingNemotronAsrManager` throws on Intel). See the build commands near the top of this file.
 
 ### Packages
 
 - WhisperKit: `https://github.com/argmaxinc/WhisperKit`
-- FluidAudio: `https://github.com/FluidInference/FluidAudio.git` (link `FluidAudio` to Hex target)
+- FluidAudio: `https://github.com/FluidInference/FluidAudio.git` (link `FluidAudio` to Hex target),
+  pinned by revision — see Key Dependencies above before bumping.
 
 ### Entitlements (Sandbox)
 
@@ -101,26 +173,51 @@ The app uses **The Composable Architecture (TCA)** for state management. Key arc
 - `com.apple.security.files.user-selected.read-write = true` (optional import)
 - `com.apple.security.automation.apple-events = true` (media control)
 
-### Cache root (Parakeet)
+### Cache root (Parakeet / Nemotron)
 
 Set at app launch and logged:
 
 ```
-XDG_CACHE_HOME = ~/Library/Containers/com.kitlangton.Hex/Data/Library/Application Support/com.kitlangton.Hex/cache
+XDG_CACHE_HOME = ~/Library/Containers/<bundle id>/Data/Library/Application Support/<bundle id>/cache
 ```
 
-FluidAudio models reside under `Application Support/FluidAudio/Models`.
+FluidAudio models reside under `Application Support/FluidAudio/Models`. The bundle id is
+`com.detherdev.Hex` for Release and `com.detherdev.Hex.debug` for Debug, so the two builds keep
+separate caches.
 
 ## UI
 
 - Settings → Transcription Model shows a compact list with radio selection, accuracy/speed dots, size on right, and trailing menu / download‑check icon.
+- Parakeet and Nemotron are the "featured" models shown by default (`CuratedModelInfo.isFeatured`); Whisper variants live behind "Show more".
 - Context menu offers Show in Finder / Delete.
+
+### Notch indicator
+
+`TranscriptionIndicatorView` renders a bar flush with the display notch (`ScreenNotch` measures it;
+notchless displays get a centered rounded bar). `activeContent` switches on status:
+
+- `.recording` — a `RecordingTimerLabel` plus **either** `ScrollingWaveform` **or** the live
+  transcript, per `HexSettings.notchDisplayMode` (`.waveform` / `.liveText`, default `.liveText`).
+  Live text requires a streaming model and non-empty text; otherwise it falls back to the waveform
+  so the bar is never empty.
+- `.transcribing` / `.prewarming` — indeterminate `ProcessingWaveform`
+- `.structuring` — interior clear; a rotating `GeminiProcessingGlow` runs around the pill
+
+### Gemini prompt structuring
+
+Optional, off by default. Rewrites the finished transcript before paste, via named profiles
+(Coding / General cleanup / Email & Message / Meeting Notes) with adjustable temperature. The API
+key lives in the **login Keychain**, never in `HexSettings`. Failure falls back to the plain
+transcript; ESC or a new recording cancels an in-flight call.
 
 ## Troubleshooting
 
 - Repeated mic prompts during debug: ensure Debug signing uses "Apple Development" so TCC sticks
 - Sandbox network errors (‑1003): add `com.apple.security.network.client = true` (already set)
-- Parakeet not detected: ensure it resides under the container path above; downloading from Hex places it correctly.
+- Parakeet not detected: ensure it resides under the container path above; downloading from the app places it correctly.
+- Model missing after installing a new build: Release and Debug use different bundle ids and therefore different sandbox containers, each with its own model cache. Re-download.
+- swift-testing crashes with signal 11 under the Xcode beta: pre-existing, not your change. Run `xcrun swift test --filter <SuiteName>` for the XCTest suites.
+- Nemotron shows no live text: check the selected model actually streams (`NemotronModel(rawValue:)` non-nil) and that Notch Display is set to Live Text. If the capture engine fell back to `AVAudioRecorder`, there are no live buffers by design and the transcript is produced from the file on release.
 
 ## Changelog Workflow Expectations
 
