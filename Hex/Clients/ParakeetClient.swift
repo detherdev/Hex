@@ -84,8 +84,8 @@ actor ParakeetClient {
     // Download + load the requested variant (returns when all assets are present)
     let models = try await AsrModels.downloadAndLoad(version: variant.asrVersion)
     self.models = models
-    let manager = AsrManager(config: .init())
-    try await manager.initialize(models: models)
+    // FluidAudio dropped `AsrManager.initialize(models:)`; models are now injected at init.
+    let manager = AsrManager(config: .default, models: models)
     self.asr = manager
     self.currentVariant = variant
     p.completedUnitCount = 100
@@ -109,7 +109,10 @@ actor ParakeetClient {
     guard let asr else { throw NSError(domain: "Parakeet", code: -1, userInfo: [NSLocalizedDescriptionKey: "Parakeet not initialized"]) }
     let t0 = Date()
     logger.notice("Transcribing with Parakeet file=\(url.lastPathComponent)")
-    let result = try await asr.transcribe(url)
+    // Each Hex recording is a self-contained utterance, so start from a fresh decoder state
+    // rather than carrying RNN-T context across unrelated transcriptions.
+    var decoderState = try TdtDecoderState()
+    let result = try await asr.transcribe(url, decoderState: &decoderState)
     logger.info("Parakeet transcription finished in \(String(format: "%.2f", Date().timeIntervalSince(t0)))s")
     return result.text
   }

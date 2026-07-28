@@ -6,6 +6,22 @@ public enum RecordingAudioBehavior: String, Codable, CaseIterable, Equatable, Se
 	case doNothing
 }
 
+/// What the notch indicator shows while recording.
+public enum NotchDisplayMode: String, Codable, CaseIterable, Equatable, Sendable {
+	/// The scrolling black-and-white audio waveform.
+	case waveform
+	/// The live transcript as you speak. Falls back to the waveform when the selected model
+	/// can't stream, or before any text has arrived.
+	case liveText
+
+	public var displayName: String {
+		switch self {
+		case .waveform: return "Waveform"
+		case .liveText: return "Live text"
+		}
+	}
+}
+
 /// User-configurable settings saved to disk.
 public struct HexSettings: Codable, Equatable, Sendable {
 	public static let defaultPasteLastTranscriptHotkey = HotKey(key: .v, modifiers: [.option, .shift])
@@ -33,6 +49,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var preventSystemSleep: Bool
 	/// When true (and a WhisperKit model is selected), show live streaming transcript while speaking.
 	public var useLiveTranscription: Bool
+	/// What the notch indicator renders while recording.
+	public var notchDisplayMode: NotchDisplayMode
 	public var recordingAudioBehavior: RecordingAudioBehavior
 	public var minimumKeyTime: Double
 	public var copyToClipboard: Bool
@@ -103,6 +121,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		useClipboardPaste: Bool = true,
 		preventSystemSleep: Bool = true,
 		useLiveTranscription: Bool = false,
+		notchDisplayMode: NotchDisplayMode = .liveText,
 		recordingAudioBehavior: RecordingAudioBehavior = .doNothing,
 		minimumKeyTime: Double = HexCoreConstants.defaultMinimumKeyTime,
 		copyToClipboard: Bool = false,
@@ -138,6 +157,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.useClipboardPaste = useClipboardPaste
 		self.preventSystemSleep = preventSystemSleep
 		self.useLiveTranscription = useLiveTranscription
+		self.notchDisplayMode = notchDisplayMode
 		self.recordingAudioBehavior = recordingAudioBehavior
 		self.minimumKeyTime = minimumKeyTime
 		self.copyToClipboard = copyToClipboard
@@ -197,6 +217,7 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case useClipboardPaste
 	case preventSystemSleep
 	case useLiveTranscription
+	case notchDisplayMode
 	case recordingAudioBehavior
 	case pauseMediaOnRecord // Legacy
 	case minimumKeyTime
@@ -292,6 +313,7 @@ private enum HexSettingsSchema {
 		SettingsField(.useClipboardPaste, keyPath: \.useClipboardPaste, default: defaults.useClipboardPaste).eraseToAny(),
 		SettingsField(.preventSystemSleep, keyPath: \.preventSystemSleep, default: defaults.preventSystemSleep).eraseToAny(),
 		SettingsField(.useLiveTranscription, keyPath: \.useLiveTranscription, default: defaults.useLiveTranscription).eraseToAny(),
+		SettingsField(.notchDisplayMode, keyPath: \.notchDisplayMode, default: defaults.notchDisplayMode).eraseToAny(),
 		SettingsField(
 			.recordingAudioBehavior,
 			keyPath: \.recordingAudioBehavior,

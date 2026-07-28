@@ -31,6 +31,7 @@ struct RecordingClient {
   var stopRecording: @Sendable () async -> URL = { URL(fileURLWithPath: "") }
   var requestMicrophoneAccess: @Sendable () async -> Bool = { false }
   var observeAudioLevel: @Sendable () async -> AsyncStream<Meter> = { AsyncStream { _ in } }
+  var observeAudioBuffers: @Sendable () async -> AsyncStream<AVAudioPCMBuffer> = { AsyncStream { _ in } }
   var getAvailableInputDevices: @Sendable () async -> [AudioInputDevice] = { [] }
   var getDefaultInputDeviceName: @Sendable () async -> String? = { nil }
   var warmUpRecorder: @Sendable () async -> Void = {}
@@ -48,6 +49,7 @@ extension RecordingClient: DependencyKey {
       stopRecording: { await live.stopRecording() },
       requestMicrophoneAccess: { await live.requestMicrophoneAccess() },
       observeAudioLevel: { await live.observeAudioLevel() },
+      observeAudioBuffers: { await live.observeAudioBuffers() },
       getAvailableInputDevices: { await live.getAvailableInputDevices() },
       getDefaultInputDeviceName: { await live.getDefaultInputDeviceName() },
       warmUpRecorder: { await live.warmUpRecorder() },
@@ -348,6 +350,7 @@ actor RecordingClientLive {
     AVLinearPCMIsNonInterleaved: false,
   ]
   private let (meterStream, meterContinuation) = AsyncStream<Meter>.makeStream()
+  private var sessionAudioBufferStream: AsyncStream<AVAudioPCMBuffer>?
   private var meterTask: Task<Void, Never>?
   private lazy var captureController = SuperFastCaptureController(
     meterContinuation: meterContinuation,
@@ -1033,6 +1036,9 @@ actor RecordingClientLive {
   func startRecording() async {
     let sessionID = UUID()
     recordingSessionID = sessionID
+    // Attach the live buffer sink before the tap starts publishing, so a streaming consumer
+    // never misses the opening audio regardless of when it calls `observeAudioBuffers()`.
+    _ = observeAudioBuffers()
     mediaControlTask?.cancel()
     mediaControlTask = nil
 
@@ -1159,7 +1165,13 @@ actor RecordingClientLive {
       }
     }
 
-    if let captureURL = captureController.finishRecording(clearBuffer: currentCaptureMode() == .superFast) {
+    let finishedCaptureURL = captureController.finishRecording(clearBuffer: currentCaptureMode() == .superFast)
+    // Close the live buffer stream once the tap has stopped yielding, so a streaming consumer
+    // sees a definitive end-of-audio and can finalize without racing the last chunk.
+    captureController.finishAudioBufferSink()
+    sessionAudioBufferStream = nil
+
+    if let captureURL = finishedCaptureURL {
       let stoppedAt = Date()
       let session = activeSession ?? ActiveRecordingSession(
         startedAt: stoppedAt,
@@ -1419,6 +1431,25 @@ actor RecordingClientLive {
 
   func observeAudioLevel() -> AsyncStream<Meter> {
     meterStream
+  }
+
+  /// The stream of live capture buffers (16 kHz mono) for the current recording session.
+  ///
+  /// Idempotent: `startRecording` also calls this, so the sink is always attached before the
+  /// tap starts publishing no matter which caller wins the race. The stream finishes when the
+  /// recording stops, letting a consumer drain every buffer before finalizing its transcript.
+  /// Only the capture-engine backend publishes buffers; the `AVAudioRecorder` fallback writes
+  /// straight to disk, so callers must tolerate an empty stream and decode the file instead.
+  func observeAudioBuffers() -> AsyncStream<AVAudioPCMBuffer> {
+    if let sessionAudioBufferStream { return sessionAudioBufferStream }
+    // Bounded so a consumer that briefly falls behind real time drops stale audio rather than
+    // growing without limit.
+    let (stream, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(
+      bufferingPolicy: .bufferingNewest(64)
+    )
+    captureController.setAudioBufferSink(continuation)
+    sessionAudioBufferStream = stream
+    return stream
   }
 
   func warmUpRecorder() async {

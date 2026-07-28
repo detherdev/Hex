@@ -5,6 +5,7 @@
 //  Created by Kit Langton on 1/24/25.
 //
 
+import AVFoundation
 import ComposableArchitecture
 import CoreGraphics
 import Foundation
@@ -338,16 +339,24 @@ private extension TranscriptionFeature {
     }
     transcriptionFeatureLogger.notice("Recording started at \(startTime.ISO8601Format())")
 
-    // Tier C: live streaming is only available for WhisperKit models (Parakeet has no
-    // streaming API). The file-based transcription on release stays the source of truth.
-    let useLive = state.hexSettings.useLiveTranscription
-      && ParakeetModel(rawValue: state.hexSettings.selectedModel) == nil
+    // Live streaming. Nemotron models transcribe *by* streaming, so their session always runs —
+    // the display toggle only decides whether the notch shows the text. WhisperKit's live
+    // preview stays opt-in and is purely cosmetic (its file-based pass remains authoritative).
+    // Parakeet has no streaming API at all.
     let liveModel = state.hexSettings.selectedModel
+    let isStreamingModel = NemotronModel(rawValue: liveModel) != nil
+    let useLive = isStreamingModel
+      || (state.hexSettings.useLiveTranscription && ParakeetModel(rawValue: liveModel) == nil)
     let liveLanguage = state.hexSettings.outputLanguage
     let liveEffect: Effect<Action> = useLive ? .run { send in
       do {
         let options = DecodingOptions(language: liveLanguage, detectLanguage: liveLanguage == nil)
-        let stream = try await transcription.startLiveTranscription(liveModel, options)
+        // Only streaming models consume capture buffers; opening a sink for WhisperKit's live
+        // preview would buffer audio nobody drains.
+        let audioBuffers = isStreamingModel
+          ? await recording.observeAudioBuffers()
+          : AsyncStream<AVAudioPCMBuffer> { $0.finish() }
+        let stream = try await transcription.startLiveTranscription(liveModel, options, audioBuffers)
         for await update in stream {
           await send(.liveTranscriptionUpdated(confirmed: update.confirmed, hypothesis: update.hypothesis))
         }
@@ -427,8 +436,9 @@ private extension TranscriptionFeature {
         // Allow system to sleep again
         await sleepManagement.allowSleep()
 
-        // Stop any live streaming session and wait for it to release the model before the
-        // authoritative file-based transcription runs (they share the WhisperKit instance).
+        // Release the WhisperKit live transcriber before the authoritative file-based pass runs
+        // (they share one instance). A Nemotron session is deliberately left open here — it
+        // holds the audio the user just spoke, and `transcribe` finalizes it into the result.
         await transcription.stopLiveTranscription()
 
         var audioURL: URL?
@@ -709,7 +719,7 @@ private extension TranscriptionFeature {
       .cancel(id: CancelID.transcription),
       .cancel(id: CancelID.recordingStart),
       .cancel(id: CancelID.liveStreaming),
-      .run { _ in await transcription.stopLiveTranscription() },
+      .run { _ in await transcription.cancelLiveTranscription() },
       .run { [sleepManagement] _ in
         // Allow system to sleep again
         await sleepManagement.allowSleep()
@@ -739,7 +749,7 @@ private extension TranscriptionFeature {
     return .merge(
       .cancel(id: CancelID.recordingStart),
       .cancel(id: CancelID.liveStreaming),
-      .run { _ in await transcription.stopLiveTranscription() },
+      .run { _ in await transcription.cancelLiveTranscription() },
       .run { [sleepManagement] _ in
         // Allow system to sleep again
         await sleepManagement.allowSleep()
@@ -772,13 +782,23 @@ struct TranscriptionView: View {
     }
   }
 
+  /// Rolling live transcript for the notch. Streaming models emit one growing partial, so the
+  /// hypothesis tail is simply appended to the confirmed text.
+  var liveText: String {
+    [store.confirmedText, store.hypothesisText]
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+  }
+
   var body: some View {
-    // The notch bar renders the black-and-white scrolling waveform while recording.
-    // Transcribed text is pasted into the focused app; it is no longer previewed here.
+    // While recording the notch bar shows either the scrolling waveform or the live transcript,
+    // per Settings. The finished transcript is pasted into the focused app either way.
     TranscriptionIndicatorView(
       status: status,
       meter: store.meter,
-      recordingStartTime: store.recordingStartTime
+      recordingStartTime: store.recordingStartTime,
+      liveText: liveText,
+      displayMode: store.hexSettings.notchDisplayMode
     )
     .task {
       await store.send(.task).finish()

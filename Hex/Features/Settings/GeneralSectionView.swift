@@ -84,6 +84,26 @@ struct GeneralSectionView: View {
 
 			Label {
 				HStack(alignment: .center) {
+					Text("Notch Display")
+					Spacer()
+					Picker("", selection: Binding(
+						get: { store.hexSettings.notchDisplayMode },
+						set: { store.send(.setNotchDisplayMode($0)) }
+					)) {
+						Label("Waveform", systemImage: "waveform")
+							.tag(NotchDisplayMode.waveform)
+						Label("Live Text", systemImage: "text.bubble")
+							.tag(NotchDisplayMode.liveText)
+					}
+					.pickerStyle(.menu)
+				}
+				Text("Live text requires a streaming model (Nemotron); other models fall back to the waveform.")
+			} icon: {
+				Image(systemName: "rectangle.topthird.inset.filled")
+			}
+
+			Label {
+				HStack(alignment: .center) {
 					Text("Audio Behavior while Recording")
 				Spacer()
 					Picker("", selection: Binding(

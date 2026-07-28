@@ -87,6 +87,7 @@ struct SettingsFeature {
     case toggleShowDockIcon(Bool)
     case togglePreventSystemSleep(Bool)
     case setRecordingAudioBehavior(RecordingAudioBehavior)
+    case setNotchDisplayMode(NotchDisplayMode)
     case toggleSuperFastMode(Bool)
     case setUseClipboardPaste(Bool)
     case setCopyToClipboard(Bool)
@@ -494,6 +495,10 @@ struct SettingsFeature {
 
       case let .setRecordingAudioBehavior(behavior):
         state.$hexSettings.withLock { $0.recordingAudioBehavior = behavior }
+        return .none
+
+      case let .setNotchDisplayMode(mode):
+        state.$hexSettings.withLock { $0.notchDisplayMode = mode }
         return .none
 
       case let .toggleSuperFastMode(enabled):

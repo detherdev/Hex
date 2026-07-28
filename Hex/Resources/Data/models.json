@@ -16,6 +16,22 @@
     "storageSize": "650MB"
   },
   {
+    "displayName": "Nemotron Streaming EN",
+    "internalName": "nemotron-streaming-en-0.6b",
+    "size": "English",
+    "accuracyStars": 5,
+    "speedStars": 5,
+    "storageSize": "630MB"
+  },
+  {
+    "displayName": "Nemotron 3.5 Streaming",
+    "internalName": "nemotron-3.5-streaming-multilingual-0.6b",
+    "size": "Multilingual",
+    "accuracyStars": 4,
+    "speedStars": 5,
+    "storageSize": "660MB"
+  },
+  {
     "displayName": "Whisper Tiny",
     "internalName": "openai_whisper-tiny",
     "size": "Multilingual",

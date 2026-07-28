@@ -31,12 +31,19 @@ struct TranscriptionClient {
   /// Reports transcription progress via `progressCallback`.
   var transcribe: @Sendable (URL, String, DecodingOptions, @escaping (Progress) -> Void) async throws -> String
 
-  /// Starts real-time streaming transcription for a WhisperKit `model`, returning a stream of
-  /// (confirmed, hypothesis) updates. Parakeet models have no streaming API and yield nothing.
-  var startLiveTranscription: @Sendable (String, DecodingOptions) async throws -> AsyncStream<LiveTranscriptionUpdate>
+  /// Starts real-time streaming transcription, returning a stream of (confirmed, hypothesis)
+  /// updates. WhisperKit models run their own capture; Nemotron models consume `audioBuffers`
+  /// from Hex's capture engine. Parakeet has no streaming API and yields nothing.
+  var startLiveTranscription: @Sendable (String, DecodingOptions, AsyncStream<AVAudioPCMBuffer>) async throws -> AsyncStream<LiveTranscriptionUpdate>
 
   /// Stops any in-progress live streaming transcription and releases its audio engine.
+  ///
+  /// A Nemotron session is intentionally left open so `transcribe` can finalize it — use
+  /// `cancelLiveTranscription` to abandon it instead.
   var stopLiveTranscription: @Sendable () async -> Void
+
+  /// Abandons an in-progress streaming session without producing a transcript.
+  var cancelLiveTranscription: @Sendable () async -> Void
 
   /// Ensures a model is downloaded (if missing) and loaded into memory, reporting progress via `progressCallback`.
   var downloadModel: @Sendable (String, @escaping (Progress) -> Void) async throws -> Void
@@ -59,8 +66,9 @@ extension TranscriptionClient: DependencyKey {
     let live = TranscriptionClientLive()
     return Self(
       transcribe: { try await live.transcribe(url: $0, model: $1, options: $2, progressCallback: $3) },
-      startLiveTranscription: { try await live.startLiveTranscription(model: $0, options: $1) },
+      startLiveTranscription: { try await live.startLiveTranscription(model: $0, options: $1, audioBuffers: $2) },
       stopLiveTranscription: { await live.stopLiveTranscription() },
+      cancelLiveTranscription: { await live.cancelLiveTranscription() },
       downloadModel: { try await live.ensureModelLoaded($0, progressCallback: $1) },
       deleteModel: { try await live.deleteModel(variant: $0) },
       isModelDownloaded: { await live.isModelDownloaded($0) },
@@ -89,6 +97,11 @@ actor TranscriptionClientLive {
   /// The name of the currently loaded model, if any.
   private var currentModelName: String?
   private var parakeet: ParakeetClient = ParakeetClient()
+  private var nemotron: NemotronClient = NemotronClient()
+
+  /// Feeds capture buffers to a Nemotron session; completes when the recording's buffer stream
+  /// ends, which is what lets `transcribe` finalize without racing the last chunk of audio.
+  private var nemotronFeedTask: Task<Void, Never>?
 
   /// Live streaming transcriber (Tier C) and the task running its realtime loop, if active.
   private var liveTranscriber: AudioStreamTranscriber?
@@ -148,6 +161,16 @@ actor TranscriptionClientLive {
       currentModelName = variant
       return
     }
+    // Nemotron streaming models. Language is left to auto here; `startLiveTranscription` and
+    // `transcribe` re-apply the user's choice once decoding options are known.
+    if isNemotron(variant) {
+      try await nemotron.ensureLoaded(modelName: variant, language: nil, progress: progressCallback)
+      currentModelName = variant
+      return
+    }
+    // Switching away from Nemotron: drop its ~600MB encoder rather than keeping it resident
+    // behind an unrelated selection.
+    await nemotron.unloadModels()
     // Resolve wildcard patterns (e.g., "distil*large-v3") to a concrete variant
     let variant = await resolveVariant(variant)
     // Special handling for corrupted or malformed variant names
@@ -199,6 +222,11 @@ actor TranscriptionClientLive {
       if currentModelName == variant { unloadCurrentModel() }
       return
     }
+    if isNemotron(variant) {
+      try await nemotron.deleteCaches(modelName: variant)
+      if currentModelName == variant { unloadCurrentModel() }
+      return
+    }
     let modelFolder = modelPath(for: variant)
 
     // Check if the model exists
@@ -225,6 +253,9 @@ actor TranscriptionClientLive {
       let available = await parakeet.isModelAvailable(modelName)
       parakeetLogger.debug("Parakeet available? \(available)")
       return available
+    }
+    if isNemotron(modelName) {
+      return await nemotron.isModelAvailable(modelName)
     }
     let modelFolderPath = modelPath(for: modelName).path
     let fileManager = FileManager.default
@@ -265,6 +296,9 @@ actor TranscriptionClientLive {
   func getAvailableModels() async throws -> [String] {
     var names = try await WhisperKit.fetchAvailableModels()
     #if canImport(FluidAudio)
+    for model in NemotronModel.allCases.reversed() {
+      if !names.contains(model.identifier) { names.insert(model.identifier, at: 0) }
+    }
     for model in ParakeetModel.allCases.reversed() {
       if !names.contains(model.identifier) { names.insert(model.identifier, at: 0) }
     }
@@ -282,6 +316,30 @@ actor TranscriptionClientLive {
     progressCallback: @escaping (Progress) -> Void
   ) async throws -> String {
     let startAll = Date()
+    // Nemotron already consumed this audio while the user was speaking, so "transcribing" here
+    // just means closing out the streaming session. If no live audio reached it (the
+    // AVAudioRecorder fallback backend publishes no buffers), replay the finished file through
+    // the same pipeline so the selection still yields a transcript.
+    if isNemotron(model) {
+      try await ensureModelLoaded(model, progressCallback: progressCallback)
+      await nemotron.ensureLanguage(options.language)
+
+      // Wait for every captured buffer to be fed before finalizing.
+      await nemotronFeedTask?.value
+      nemotronFeedTask = nil
+
+      let text: String
+      if await nemotron.hasReceivedAudio {
+        text = try await nemotron.finishSession()
+      } else {
+        transcriptionLogger.notice("No live audio reached Nemotron; falling back to file decode")
+        text = try await nemotron.transcribeFile(url)
+      }
+      transcriptionLogger.info(
+        "Nemotron request total elapsed \(String(format: "%.2f", Date().timeIntervalSince(startAll)))s"
+      )
+      return text
+    }
     if isParakeet(model) {
       transcriptionLogger.notice("Transcribing with Parakeet model=\(model) file=\(url.lastPathComponent)")
       let startLoad = Date()
@@ -339,10 +397,42 @@ actor TranscriptionClientLive {
   /// `transcribe` on release remains the source of truth for the pasted text.
   func startLiveTranscription(
     model: String,
-    options: DecodingOptions
+    options: DecodingOptions,
+    audioBuffers: AsyncStream<AVAudioPCMBuffer>
   ) async throws -> AsyncStream<LiveTranscriptionUpdate> {
     // Parakeet/FluidAudio has no streaming API — nothing to stream.
     guard !isParakeet(model) else { return AsyncStream { $0.finish() } }
+
+    // Nemotron consumes Hex's own capture buffers, so no second microphone engine is needed.
+    if isNemotron(model) {
+      try await ensureModelLoaded(model) { _ in }
+      await nemotron.ensureLanguage(options.language)
+      let partials = try await nemotron.startSession(modelName: model)
+
+      // Feed capture buffers until the recording ends and the stream finishes. `transcribe`
+      // awaits this task so the final chunk is always decoded before `finish()`.
+      nemotronFeedTask?.cancel()
+      nemotronFeedTask = Task { [nemotron] in
+        for await buffer in audioBuffers {
+          do {
+            try await nemotron.append(buffer)
+          } catch {
+            transcriptionLogger.error("Nemotron append failed: \(error.localizedDescription)")
+          }
+        }
+      }
+
+      // Nemotron emits a single rolling partial rather than confirmed/hypothesis segments.
+      return AsyncStream { continuation in
+        let relay = Task {
+          for await partial in partials {
+            continuation.yield(LiveTranscriptionUpdate(confirmed: partial, hypothesis: ""))
+          }
+          continuation.finish()
+        }
+        continuation.onTermination = { _ in relay.cancel() }
+      }
+    }
 
     // Ensure no prior session is running.
     await stopLiveTranscription()
@@ -393,6 +483,14 @@ actor TranscriptionClientLive {
     liveTranscriber = nil
   }
 
+  /// Abandons an in-progress streaming session (cancel/discard) without producing a transcript.
+  func cancelLiveTranscription() async {
+    await stopLiveTranscription()
+    nemotronFeedTask?.cancel()
+    nemotronFeedTask = nil
+    await nemotron.cancelSession()
+  }
+
   // MARK: - Private Helpers
 
   /// Resolve wildcard patterns (e.g. "distil*large-v3") to a concrete model name.
@@ -414,6 +512,10 @@ actor TranscriptionClientLive {
 
   private func isParakeet(_ name: String) -> Bool {
     ParakeetModel(rawValue: name) != nil
+  }
+
+  private func isNemotron(_ name: String) -> Bool {
+    NemotronModel(rawValue: name) != nil
   }
 
   /// Creates or returns the local folder (on disk) for a given `variant` model.

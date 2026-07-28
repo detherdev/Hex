@@ -15,6 +15,7 @@ final class HexSettingsMigrationTests: XCTestCase {
 		XCTAssertEqual(decoded.useClipboardPaste, false)
 		XCTAssertEqual(decoded.preventSystemSleep, true)
 		XCTAssertEqual(decoded.useLiveTranscription, false, "Key absent in v1 fixture should migrate to default false")
+		XCTAssertEqual(decoded.notchDisplayMode, .liveText, "Key absent in v1 fixture should migrate to the default notch display")
 		XCTAssertEqual(decoded.minimumKeyTime, 0.25)
 		XCTAssertEqual(decoded.copyToClipboard, true)
 		XCTAssertTrue(decoded.superFastModeEnabled)
@@ -93,6 +94,26 @@ final class HexSettingsMigrationTests: XCTestCase {
 		XCTAssertEqual(coding?.prompt, GeminiPromptStructuring.defaultSystemPrompt)
 		XCTAssertTrue(decoded.hasMigratedGeminiProfiles)
 		XCTAssertEqual(decoded.selectedGeminiProfileID, GeminiPromptStructuring.codingProfileID)
+	}
+
+	func testNotchDisplayModeRoundTrips() throws {
+		let settings = HexSettings(notchDisplayMode: .waveform)
+		let data = try JSONEncoder().encode(settings)
+		let decoded = try JSONDecoder().decode(HexSettings.self, from: data)
+
+		XCTAssertEqual(decoded.notchDisplayMode, .waveform)
+	}
+
+	func testNemotronIdentifiersAreStable() {
+		// These strings are persisted in `selectedModel`, so changing them would silently
+		// deselect a user's model on upgrade.
+		XCTAssertEqual(NemotronModel.englishStreaming.identifier, "nemotron-streaming-en-0.6b")
+		XCTAssertEqual(
+			NemotronModel.multilingualStreaming.identifier,
+			"nemotron-3.5-streaming-multilingual-0.6b"
+		)
+		XCTAssertTrue(NemotronModel.englishStreaming.isEnglishOnly)
+		XCTAssertFalse(NemotronModel.multilingualStreaming.isEnglishOnly)
 	}
 
 	func testInitNormalizesDoubleTapOnlyWhenLockDisabled() {

@@ -43,6 +43,14 @@ public struct CuratedModelInfo: Equatable, Identifiable, Codable {
 		case .multilingualV3:
 			return "BEST FOR MULTILINGUAL"
 		case nil:
+			break
+		}
+		switch nemotronModel {
+		case .englishStreaming:
+			return "LIVE · ENGLISH"
+		case .multilingualStreaming:
+			return "LIVE · MULTILINGUAL"
+		case nil:
 			return nil
 		}
 	}
@@ -53,6 +61,19 @@ public struct CuratedModelInfo: Equatable, Identifiable, Codable {
 
 	var isParakeet: Bool {
 		parakeetModel != nil
+	}
+
+	var nemotronModel: NemotronModel? {
+		NemotronModel(rawValue: internalName)
+	}
+
+	var isNemotron: Bool {
+		nemotronModel != nil
+	}
+
+	/// Models shown in the compact default list; Whisper variants live behind "Show more".
+	var isFeatured: Bool {
+		isParakeet || isNemotron
 	}
 
 	public init(

@@ -10,6 +10,7 @@
 
 import AppKit
 import Combine
+import HexCore
 import Inject
 import SwiftUI
 
@@ -48,6 +49,10 @@ struct TranscriptionIndicatorView: View {
   var meter: Meter
   /// When recording, drives the live seconds.hundredths timer in the bar.
   var recordingStartTime: Date? = nil
+  /// Live transcript from a streaming model. Empty when the model can't stream or nothing has
+  /// been decoded yet, in which case the waveform is shown instead.
+  var liveText: String = ""
+  var displayMode: NotchDisplayMode = .waveform
 
   private let waveColor: Color = .white
   private let barExtension: CGFloat = 20 // visible height below the notch (thin)
@@ -71,6 +76,12 @@ struct TranscriptionIndicatorView: View {
     let amplitude = max(meter.averagePower, meter.peakPower * 0.85)
     let aboveFloor = max(0, amplitude - 0.015)
     return min(1, pow(aboveFloor, 0.5) * 3.0)
+  }
+
+  /// Live text only replaces the waveform once there is something to show, so the bar never
+  /// sits empty while the first chunk is still decoding.
+  private var showsLiveText: Bool {
+    displayMode == .liveText && !liveText.isEmpty
   }
 
   private var pillShape: UnevenRoundedRectangle {
@@ -112,7 +123,19 @@ struct TranscriptionIndicatorView: View {
     case .recording:
       HStack(spacing: 5) {
         RecordingTimerLabel(startDate: recordingStartTime, color: waveColor)
-        ScrollingWaveform(level: waveLevel, color: waveColor)
+        if showsLiveText {
+          // Head truncation keeps the newest words in view as the transcript grows past the
+          // width of the notch.
+          Text(liveText)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(waveColor)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .animation(.easeOut(duration: 0.15), value: liveText)
+        } else {
+          ScrollingWaveform(level: waveLevel, color: waveColor)
+        }
       }
     case .transcribing, .prewarming:
       // Local processing (transcribing the audio) — a subtle indeterminate ripple.

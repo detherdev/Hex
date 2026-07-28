@@ -100,6 +100,11 @@ final class SuperFastCaptureController {
   private let logger = HexLog.recording
   private let processingQueue = DispatchQueue(label: "com.kitlangton.Hex.SuperFastCapture")
   private let meterContinuation: AsyncStream<Meter>.Continuation
+  /// Sink for converted 16 kHz mono buffers, set for the duration of one recording so streaming
+  /// models (Nemotron) can consume the same capture as the file writer instead of opening a
+  /// second microphone engine. Finished when the recording stops, which lets the consumer drain
+  /// every buffer before finalizing its transcript.
+  private var audioBufferSink: AsyncStream<AVAudioPCMBuffer>.Continuation?
   private let ringBuffer = FloatRingBuffer(
     capacity: Int(SuperFastCaptureConstants.sampleRate * SuperFastCaptureConstants.ringBufferDuration)
   )
@@ -126,6 +131,22 @@ final class SuperFastCaptureController {
   ) {
     self.meterContinuation = meterContinuation
     self.onEngineConfigurationChange = onEngineConfigurationChange
+  }
+
+  /// Routes converted capture buffers to `sink` until `finishAudioBufferSink()` is called.
+  func setAudioBufferSink(_ sink: AsyncStream<AVAudioPCMBuffer>.Continuation?) {
+    processingQueue.sync {
+      audioBufferSink?.finish()
+      audioBufferSink = sink
+    }
+  }
+
+  /// Ends the current buffer stream so consumers know no more audio is coming.
+  func finishAudioBufferSink() {
+    processingQueue.sync {
+      audioBufferSink?.finish()
+      audioBufferSink = nil
+    }
   }
 
   deinit {
@@ -347,6 +368,7 @@ final class SuperFastCaptureController {
 
     if activeRecording != nil {
       meterContinuation.yield(meter(for: samples, count: sampleCount))
+      audioBufferSink?.yield(converted)
     }
 
     guard var recording = activeRecording else { return }
